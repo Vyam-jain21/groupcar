@@ -1,0 +1,247 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String         @id @default(cuid())
+  name          String
+  phone         String         @unique
+  email         String?
+  role          String         @default("BUYER") // BUYER, DEALER, ADMIN
+  cityId        String?
+  city          City?          @relation(fields: [cityId], references: [id])
+  dealer        Dealer?
+  bookings      Booking[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([phone])
+  @@index([role])
+}
+
+model City {
+  id        String   @id @default(cuid())
+  name      String
+  state     String
+  slug      String   @unique
+  users     User[]
+  dealers   Dealer[]
+  deals     Deal[]
+  createdAt DateTime @default(now())
+}
+
+model Dealer {
+  id             String            @id @default(cuid())
+  userId         String            @unique
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  showroomName   String
+  cityId         String
+  city           City              @relation(fields: [cityId], references: [id])
+  address        String
+  phone          String
+  approvalStatus String            @default("PENDING") // PENDING, APPROVED, SUSPENDED
+  deals          Deal[]
+  quotations     DealerQuotation[]
+  commissions    Commission[]
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@index([cityId])
+  @@index([approvalStatus])
+}
+
+model CarBrand {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  logoUrl   String?
+  cars      Car[]
+  createdAt DateTime @default(now())
+}
+
+model Car {
+  id              String   @id @default(cuid())
+  brandId         String
+  brand           CarBrand @relation(fields: [brandId], references: [id])
+  model           String
+  variant         String
+  fuelType        String   // PETROL, DIESEL, ELECTRIC, HYBRID, CNG
+  transmission    String   // MANUAL, AUTOMATIC, IMT
+  imageUrl        String
+  galleryUrls     String?  // JSON string array of URLs
+  specifications  String   // JSON string of specs (engine, mileage, airbags, etc.)
+  seatingCapacity Int      @default(5)
+  engine          String?
+  colors          String?  // Comma separated available colors
+  basePrice       Int      // in INR Rupees
+  deals           Deal[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([brandId])
+  @@index([model])
+}
+
+model Deal {
+  id                  String            @id @default(cuid())
+  carId               String
+  car                 Car               @relation(fields: [carId], references: [id])
+  dealerId            String
+  dealer              Dealer            @relation(fields: [dealerId], references: [id])
+  cityId              String
+  city                City              @relation(fields: [cityId], references: [id])
+  normalPrice         Int               // in INR Rupees
+  groupPrice          Int               // in INR Rupees (indicative or approved)
+  dealerProposedPrice Int?
+  adminApprovedPrice  Int?
+  targetBuyers        Int
+  bookingAmount       Int               @default(5000) // in INR Rupees
+  deadline            DateTime
+  status              String            @default("OPEN") // DRAFT, OPEN, UNLOCKED, EXPIRED, CANCELLED
+  unlockedAt          DateTime?
+  dealConditions      String?           // Text outlining terms & conditions
+  isFeatured          Boolean           @default(false)
+  bookings            Booking[]
+  quotations          DealerQuotation[]
+  commissions         Commission[]
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([cityId])
+  @@index([status])
+  @@index([deadline])
+}
+
+model Booking {
+  id                 String    @id @default(cuid())
+  userId             String
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId             String
+  deal               Deal      @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  amountPaid         Int       // in INR Rupees (e.g. 5000)
+  paymentStatus      String    @default("PENDING") // PENDING, PAID, FAILED, REFUND_ELIGIBLE, REFUND_REQUESTED, REFUND_PROCESSING, REFUNDED
+  razorpayOrderId    String?
+  razorpayPaymentId  String?
+  paidAt             DateTime?
+  consentAt          DateTime? // Timestamp when buyer consented to sharing details with dealership upon unlock
+  payments           Payment[]
+  refund             Refund?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  // Rule 1: One booking per buyer per deal enforced at the database level!
+  @@unique([userId, dealId])
+  @@index([paymentStatus])
+  @@index([dealId])
+}
+
+model Payment {
+  id                String    @id @default(cuid())
+  bookingId         String
+  booking           Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  provider          String    @default("RAZORPAY")
+  providerOrderId   String
+  providerPaymentId String?   @unique
+  providerSignature String?
+  amount            Int       // in INR Rupees
+  status            String    @default("CREATED") // CREATED, AUTHORIZED, CAPTURED, FAILED
+  verifiedAt        DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@index([bookingId])
+  @@index([providerOrderId])
+}
+
+model Refund {
+  id               String    @id @default(cuid())
+  bookingId        String    @unique
+  booking          Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  amount           Int       // in INR Rupees
+  reason           String
+  providerRefundId String?
+  status           String    @default("REFUND_REQUESTED") // REFUND_ELIGIBLE, REFUND_REQUESTED, REFUND_PROCESSING, REFUNDED, REFUND_FAILED
+  processedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status])
+}
+
+model DealerQuotation {
+  id               String   @id @default(cuid())
+  dealerId         String
+  dealer           Dealer   @relation(fields: [dealerId], references: [id], onDelete: Cascade)
+  dealId           String
+  deal             Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  proposedPrice    Int      // in INR Rupees
+  vehiclesCovered  Int      @default(20)
+  offerValidity    DateTime
+  includedBenefits String?  // e.g. Free 3-year RSA, Floor mats, Underbody coat
+  excludedCharges  String?  // e.g. Fastag, Extended warranty
+  terms            String?
+  status           String   @default("PENDING") // PENDING, APPROVED, REJECTED
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([dealId])
+  @@index([status])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id])
+  action     String   // e.g. DEAL_UNLOCKED, PAYMENT_VERIFIED, REFUND_PROCESSED
+  entityType String   // Deal, Booking, Payment, Refund, DealerQuotation
+  entityId   String
+  metadata   String?  // JSON string with extra context
+  createdAt  DateTime @default(now())
+
+  @@index([action])
+  @@index([entityType, entityId])
+}
+
+model Commission {
+  id        String   @id @default(cuid())
+  dealId    String
+  deal      Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  dealerId  String
+  dealer    Dealer   @relation(fields: [dealerId], references: [id], onDelete: Cascade)
+  amount    Int      // in INR Rupees
+  status    String   @default("PENDING") // PENDING, PAID, CANCELLED
+  createdAt DateTime @default(now())
+
+  @@index([dealId])
+  @@index([dealerId])
+}
+
+model OtpVerification {
+  id        String   @id @default(cuid())
+  phone     String
+  otpHash   String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  verified  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([phone])
+}
