@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { refreshAllOpenDeals } from "@/server/services/dealService";
+import { mapPublicDeal } from "@/lib/publicDeal";
 
 export const dynamic = "force-dynamic";
 
@@ -73,24 +74,8 @@ export async function GET(req: Request) {
       },
     });
 
-    // Map and calculate savings, percent, joined count
-    let mapped = deals.map((d) => {
-      const joinedCount = d.bookings.length;
-      const savings = d.normalPrice - d.groupPrice;
-      const savingsPercent = Math.round((savings / d.normalPrice) * 100);
-      const progressPercent = Math.min(100, Math.round((joinedCount / d.targetBuyers) * 100));
-
-      // Fix 6: Never include bookings array in public response
-      const { bookings, ...cleanDeal } = d;
-
-      return {
-        ...cleanDeal,
-        joinedCount,
-        savings,
-        savingsPercent,
-        progressPercent,
-      };
-    });
+    // Map and calculate savings, percent, joined count using shared public mapper
+    const mapped = deals.map((d) => mapPublicDeal(d));
 
     // Sorting
     switch (sortBy) {

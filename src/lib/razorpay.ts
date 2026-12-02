@@ -148,7 +148,7 @@ export function verifyWebhookSignature({
 }): boolean {
   try {
     assertProductionSecrets();
-    const secret = WEBHOOK_SECRET;
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET || WEBHOOK_SECRET;
     if (!secret) return false;
 
     const expectedSignature = crypto

@@ -157,25 +157,32 @@ Switch to PostgreSQL for production by setting `DATABASE_URL="postgresql://user:
 
 ---
 
-## 10. Production Security & Readiness Checklist
+## 10. Production checklist
 
-Before deploying GroupCar to a live production environment, verify all items below:
+Before deploying GroupCar to a live production environment, verify every item below:
 
-### 1. Mandatory Environment Variables
-In production (`NODE_ENV=production`), the application will throw a startup error if any required secret is missing or remains at a development fallback:
-- `DATABASE_URL`: Production PostgreSQL database connection URI (e.g. Supabase, Neon, AWS RDS).
-- `NEXTAUTH_SECRET`: High-entropy 32+ byte string used for JWT session encryption (`openssl rand -base64 32`).
-- `RAZORPAY_KEY_ID`: Live Razorpay Key ID (e.g. `rzp_live_...`).
+### 1. Required Environment Variables
+In production (`NODE_ENV=production`), the application validates startup secrets and throws an error if any required variable is missing or left at a placeholder:
+- `DATABASE_URL`: Production PostgreSQL connection URI (e.g., Supabase, Neon, AWS RDS).
+- `NEXTAUTH_SECRET`: Cryptographically random secret of **at least 32 characters** used to sign JWT sessions and hash OTPs (`openssl rand -base64 32`).
+- `RAZORPAY_KEY_ID`: Live Razorpay Key ID (e.g., `rzp_live_...`).
 - `RAZORPAY_KEY_SECRET`: Live Razorpay Key Secret.
-- `RAZORPAY_WEBHOOK_SECRET`: Secret configured in the Razorpay Webhooks Dashboard for verifying payload signatures.
-- `SMS_PROVIDER_API_KEY`: SMS gateway API key (e.g. MSG91, Fast2SMS, Twilio) for real OTP delivery to Indian mobile numbers.
+- `RAZORPAY_WEBHOOK_SECRET`: Webhook signing secret matching the Razorpay dashboard configuration.
+- Never commit a real `.env` file to version control (`.gitignore` excludes `.env` and `.env*` while keeping `.env.example`).
 
-### 2. Disabling Development Conveniences in Production
-- **Universal OTP ("123456"):** Disabled. In production, only cryptographically hashed, time-limited OTPs sent via SMS are accepted. Verification is locked after 5 consecutive failed attempts.
-- **Development Payment Simulator:** The `/api/payments/simulate-dev` route strictly rejects all incoming requests with `403 Forbidden` whenever `NODE_ENV === "production"`.
-- **Demo UI Shortcuts:** The "Demo Environment" banner, the "Switch Role" dropdown, demo credentials, and instant login shortcuts in the navbar and login page are automatically hidden and neutralized in production builds.
+### 2. Switch Prisma Datasource to PostgreSQL
+Before deploying, update `prisma/schema.prisma` to change the datasource `provider` from `"sqlite"` to `"postgresql"` and run your PostgreSQL schema migrations against `DATABASE_URL`.
 
-### 3. Automated Verification & Testing Commands
+### 3. Configure Razorpay Webhook URL
+In the Razorpay Dashboard under **Webhooks**, configure your production endpoint URL to `/api/webhooks/razorpay` (e.g., `https://yourdomain.com/api/webhooks/razorpay`), enable `payment.captured` and `order.paid` events, and set the exact same secret in `RAZORPAY_WEBHOOK_SECRET`.
+
+### 4. Development Bypasses Disabled in Production
+When `NODE_ENV` is `"production"`:
+- The universal `"123456"` OTP bypass and `devOtp` response field are completely disabled, and IP/phone rate limits are enforced via the database.
+- The `/api/payments/simulate-dev` payment simulator strictly returns `403 Forbidden`.
+- Demo UI banners, role-switcher menus, and 1-click demo login shortcuts are hidden and disabled.
+
+### 5. Automated Verification & Testing Commands
 ```bash
 # Run isolated security & business logic test suite against test.db:
 npm test
@@ -184,7 +191,7 @@ npm test
 npm run build
 ```
 
-### 4. RBI Compliance & Legal Payment Disclaimer
-- **Marketplace Facilitator Status:** GroupCar acts solely as an intermediary and marketplace technology platform connecting buyers with authorized OEM franchised dealerships. GroupCar does not buy, sell, inventory, warrant, or register motor vehicles.
-- **Booking Deposits & Escrow Framework:** All initial booking amounts collected via payment gateways (e.g., ₹5,000) are refundable token booking deposits held in compliance with Reserve Bank of India (RBI) payment aggregator and nodal account guidelines.
-- **Showroom Handover & Invoicing:** Final invoices, vehicle deliveries, road tax (RTO), TCS, GST, fastags, and state registrations are executed exclusively between the authorized dealership and the individual buyer. Indicative group discounts are subject to dealer quotation approval.
+### 6. Legal & RBI Payment-Aggregator Review
+- **Marketplace Facilitator Status:** GroupCar acts solely as an intermediary technology marketplace connecting buyers with authorized OEM dealerships and does not buy, sell, inventory, or register vehicles.
+- **Legal & RBI Review:** Refundable booking deposits collected from customers require formal legal and Reserve Bank of India (RBI) payment-aggregator / nodal-account compliance review before collecting real money in production.
+- **Showroom Handover & Invoicing:** Final vehicle invoices, RTO registration, road tax, insurance, and delivery are handled exclusively between the authorized dealership and the buyer.

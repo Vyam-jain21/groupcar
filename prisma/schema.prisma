@@ -131,6 +131,7 @@ model Booking {
   razorpayPaymentId  String?
   paidAt             DateTime?
   consentAt          DateTime? // Timestamp when buyer consented to sharing details with dealership upon unlock
+  orders             BookingOrder[]
   payments           Payment[]
   refund             Refund?
   createdAt          DateTime  @default(now())
@@ -244,4 +245,22 @@ model OtpVerification {
   createdAt DateTime @default(now())
 
   @@index([phone])
+}
+
+model BookingOrder {
+  id              String   @id @default(cuid())
+  bookingId       String
+  booking         Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  razorpayOrderId String   @unique
+  amount          Int      // in INR Rupees
+  createdAt       DateTime @default(now())
+
+  @@index([bookingId])
+}
+
+model RateLimit {
+  id      String   @id @default(cuid())
+  key     String   @unique
+  count   Int      @default(1)
+  resetAt DateTime
 }

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/auth";
 import { calculatePriceBreakdown } from "@/lib/currency";
 import { refreshDealStatus } from "@/server/services/dealService";
+import { mapPublicDeal } from "@/lib/publicDeal";
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
   try {
@@ -62,10 +63,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       });
     }
 
-    const joinedCount = deal.bookings.length;
-    const savings = deal.normalPrice - deal.groupPrice;
-    const savingsPercent = Math.round((savings / deal.normalPrice) * 100);
-    const progressPercent = Math.min(100, Math.round((joinedCount / deal.targetBuyers) * 100));
+    const publicDeal = mapPublicDeal(deal);
 
     // Parse specs JSON safely
     let parsedSpecs = {};
@@ -91,17 +89,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
     const priceBreakdown = calculatePriceBreakdown(deal.normalPrice, deal.groupPrice, deal.bookingAmount);
 
-    // Fix 6: Never include the bookings array or user data in public responses
-    const { bookings, ...cleanDeal } = deal;
-
     return NextResponse.json({
       success: true,
       deal: {
-        ...cleanDeal,
-        joinedCount,
-        savings,
-        savingsPercent,
-        progressPercent,
+        ...publicDeal,
         specifications: parsedSpecs,
         gallery: parsedGallery,
         priceBreakdown,

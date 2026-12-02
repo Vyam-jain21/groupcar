@@ -107,21 +107,38 @@ export function hashOtp(phone: string, otp: string): string {
     .digest("hex");
 }
 
-// In-memory IP rate limiter for OTP requests (5 per minute per IP)
-const ipRateMap = new Map<string, { count: number; resetAt: number }>();
+// Database-backed IP rate limiter for OTP requests (5 per 60 seconds per IP)
+export async function checkIpRateLimit(
+  ip: string,
+  limit = 5,
+  windowMs = 60000
+): Promise<boolean> {
+  const key = `otp:ip:${ip}`;
+  const now = new Date();
+  const nextResetAt = new Date(now.getTime() + windowMs);
 
-export function checkIpRateLimit(ip: string, limit = 5, windowMs = 60000): boolean {
-  const now = Date.now();
-  const record = ipRateMap.get(ip);
-  if (!record || now > record.resetAt) {
-    ipRateMap.set(ip, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (record.count >= limit) {
-    return false;
-  }
-  record.count += 1;
-  return true;
+  return await prisma.$transaction(async (tx) => {
+    // Opportunistically delete expired RateLimit rows (including this key if its window passed)
+    await tx.rateLimit.deleteMany({
+      where: {
+        resetAt: { lte: now },
+      },
+    });
+
+    const updated = await tx.rateLimit.upsert({
+      where: { key },
+      create: {
+        key,
+        count: 1,
+        resetAt: nextResetAt,
+      },
+      update: {
+        count: { increment: 1 },
+      },
+    });
+
+    return updated.count <= limit;
+  });
 }
 
 /**
@@ -138,7 +155,7 @@ export async function generateAndSendOTP(
   }
 
   // IP rate limiting
-  if (clientIp && !checkIpRateLimit(clientIp)) {
+  if (clientIp && !(await checkIpRateLimit(clientIp))) {
     return { success: false, message: "Too many OTP requests from this network. Please wait a minute." };
   }
 

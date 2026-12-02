@@ -21,9 +21,10 @@ export async function POST(req: Request) {
       );
     }
 
-    // Extract client IP for rate limiting
+    // Extract client IP from x-forwarded-for (first value), with safe fallback
     const forwarded = req.headers.get("x-forwarded-for");
-    const clientIp = forwarded ? forwarded.split(",")[0].trim() : req.headers.get("x-real-ip") || "127.0.0.1";
+    const firstForwarded = forwarded ? forwarded.split(",")[0]?.trim() : "";
+    const clientIp = firstForwarded || req.headers.get("x-real-ip")?.trim() || "127.0.0.1";
 
     const result = await generateAndSendOTP(parsed.data.phone, clientIp);
     if (!result.success) {

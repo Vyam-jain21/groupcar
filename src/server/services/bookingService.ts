@@ -81,13 +81,22 @@ export async function initiateBooking({
     },
   });
 
-  // Update booking with Razorpay order ID
-  await prisma.booking.update({
-    where: { id: booking.id },
-    data: {
-      razorpayOrderId: order.orderId,
-    },
-  });
+  // Save every created order as a BookingOrder row, keeping booking.razorpayOrderId as the latest order for display
+  await prisma.$transaction([
+    prisma.bookingOrder.create({
+      data: {
+        bookingId: booking.id,
+        razorpayOrderId: order.orderId,
+        amount: deal.bookingAmount,
+      },
+    }),
+    prisma.booking.update({
+      where: { id: booking.id },
+      data: {
+        razorpayOrderId: order.orderId,
+      },
+    }),
+  ]);
 
   return {
     bookingId: booking.id,
@@ -126,6 +135,10 @@ export async function markBookingPaid({
   amount?: number;
   isWebhook?: boolean;
 }) {
+  const CLOSED_DEAL_MESSAGE =
+    "This deal is no longer open for bookings. Your payment was captured and your deposit has been marked 100% eligible for refund in your dashboard.";
+  const REFUND_STATUSES = ["REFUND_ELIGIBLE", "REFUND_REQUESTED", "REFUND_PROCESSING", "REFUNDED"];
+
   const booking = await prisma.booking.findUnique({
     where: { id: bookingId },
     include: {
@@ -133,6 +146,7 @@ export async function markBookingPaid({
         include: { car: true, city: true },
       },
       user: true,
+      orders: true,
       payments: true,
     },
   });
@@ -146,14 +160,39 @@ export async function markBookingPaid({
     throw new Error("Unauthorized booking ownership: Logged in user does not own this booking.");
   }
 
-  // Require orderId matches booking.razorpayOrderId
-  if (booking.razorpayOrderId && booking.razorpayOrderId !== orderId) {
+  // Accept payment if orderId matches ANY BookingOrder of this booking (or booking.razorpayOrderId for legacy records)
+  const validOrderIds = new Set<string>(booking.orders.map((o) => o.razorpayOrderId));
+  if (booking.razorpayOrderId) {
+    validOrderIds.add(booking.razorpayOrderId);
+  }
+  if (!validOrderIds.has(orderId)) {
     throw new Error("Order ID mismatch. Untrusted payment reference.");
   }
 
   // Validate amount if provided
   if (amount && amount !== booking.amountPaid) {
     throw new Error("Payment amount mismatch.");
+  }
+
+  // Idempotency: If already in any refund state, return immediately without changing anything
+  if (REFUND_STATUSES.includes(booking.paymentStatus)) {
+    if (isWebhook) {
+      return {
+        success: true,
+        bookingId: booking.id,
+        paymentId,
+        dealStatus: booking.deal.status,
+        isUnlocked: false,
+      };
+    }
+    return {
+      success: false,
+      bookingId: booking.id,
+      paymentId,
+      dealStatus: booking.deal.status,
+      isUnlocked: false,
+      message: CLOSED_DEAL_MESSAGE,
+    };
   }
 
   // Idempotency: If already paid, return existing success state cleanly
@@ -173,14 +212,21 @@ export async function markBookingPaid({
   // Handle payments received for closed/expired deals
   if (isDealClosed) {
     await prisma.$transaction(async (tx) => {
-      await tx.booking.update({
-        where: { id: booking.id },
+      const transitioned = await tx.booking.updateMany({
+        where: {
+          id: booking.id,
+          paymentStatus: booking.paymentStatus,
+        },
         data: {
           paymentStatus: "REFUND_ELIGIBLE",
           razorpayPaymentId: paymentId,
           paidAt: now,
         },
       });
+
+      if (transitioned.count !== 1) {
+        return;
+      }
 
       // Create Payment row if not already created (idempotent)
       const existingPayment = await tx.payment.findUnique({
@@ -202,13 +248,10 @@ export async function markBookingPaid({
         });
       }
 
-      // Create Refund record for closed deal
+      // Never downgrade a Refund's status (e.g., REFUND_REQUESTED, REFUND_PROCESSING, REFUNDED)
       await tx.refund.upsert({
         where: { bookingId: booking.id },
-        update: {
-          status: "REFUND_ELIGIBLE",
-          reason: "Payment received after deal closed or reached deadline.",
-        },
+        update: {},
         create: {
           bookingId: booking.id,
           amount: booking.amountPaid,
@@ -228,27 +271,43 @@ export async function markBookingPaid({
       });
     });
 
-    throw new Error(
-      "This deal is no longer open for bookings. Your payment was captured and your deposit has been marked 100% eligible for refund in your dashboard."
-    );
+    if (isWebhook) {
+      return {
+        success: true,
+        bookingId: booking.id,
+        paymentId,
+        dealStatus: booking.deal.status,
+        isUnlocked: false,
+      };
+    }
+
+    return {
+      success: false,
+      bookingId: booking.id,
+      paymentId,
+      dealStatus: booking.deal.status,
+      isUnlocked: false,
+      message: CLOSED_DEAL_MESSAGE,
+    };
   }
 
-  // Process standard payment capture in transaction
+  // Process standard payment capture in transaction with atomic paymentStatus transition
   const result = await prisma.$transaction(async (tx) => {
-    const updatedBooking = await tx.booking.update({
-      where: { id: booking.id },
+    const transitioned = await tx.booking.updateMany({
+      where: {
+        id: booking.id,
+        paymentStatus: booking.paymentStatus,
+      },
       data: {
         paymentStatus: "PAID",
         razorpayPaymentId: paymentId,
         paidAt: now,
       },
-      include: {
-        deal: {
-          include: { car: true, city: true },
-        },
-        user: true,
-      },
     });
+
+    if (transitioned.count !== 1) {
+      return null;
+    }
 
     // Idempotent Payment creation
     const existingPayment = await tx.payment.findUnique({
@@ -295,17 +354,47 @@ export async function markBookingPaid({
       },
     });
 
-    return updatedBooking;
+    return {
+      bookingId: booking.id,
+      dealId: booking.dealId,
+      dealStatus: booking.deal.status,
+    };
   });
+
+  if (!result) {
+    // Another concurrent event transitioned this booking first
+    const latestBooking = await prisma.booking.findUnique({
+      where: { id: booking.id },
+      include: { deal: true },
+    });
+    const latestStatus = latestBooking?.paymentStatus || booking.paymentStatus;
+    if (REFUND_STATUSES.includes(latestStatus)) {
+      return {
+        success: isWebhook ? true : false,
+        bookingId: booking.id,
+        paymentId,
+        dealStatus: latestBooking?.deal.status || booking.deal.status,
+        isUnlocked: false,
+        ...(isWebhook ? {} : { message: CLOSED_DEAL_MESSAGE }),
+      };
+    }
+    return {
+      success: true,
+      bookingId: booking.id,
+      paymentId,
+      dealStatus: latestBooking?.deal.status || booking.deal.status,
+      isUnlocked: (latestBooking?.deal.status || booking.deal.status) === "UNLOCKED",
+    };
+  }
 
   // Check if deal should unlock
   const refreshedDeal = await refreshDealStatus(result.dealId);
 
   return {
     success: true,
-    bookingId: result.id,
+    bookingId: result.bookingId,
     paymentId,
-    dealStatus: refreshedDeal?.status || result.deal.status,
+    dealStatus: refreshedDeal?.status || result.dealStatus,
     isUnlocked: refreshedDeal?.status === "UNLOCKED",
   };
 }

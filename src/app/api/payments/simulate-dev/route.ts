@@ -45,6 +45,10 @@ export async function POST(req: Request) {
       expectedUserId: session.id,
     });
 
+    if (!result.success) {
+      return NextResponse.json(result);
+    }
+
     return NextResponse.json({
       ...result,
       isSimulated: true,

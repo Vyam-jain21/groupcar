@@ -7,6 +7,8 @@ async function main() {
   console.log("🌱 Starting GroupCar database seed...");
 
   // Clear existing records to ensure clean state
+  await prisma.rateLimit.deleteMany();
+  await prisma.bookingOrder.deleteMany();
   await prisma.commission.deleteMany();
   await prisma.auditLog.deleteMany();
   await prisma.notification.deleteMany();
@@ -330,13 +332,15 @@ async function main() {
   });
 
   // Helper to create synthetic buyers for group counts
+  let syntheticIdx = 1;
   async function createSyntheticBuyers(count: number, prefix: string) {
     const buyers = [];
     for (let i = 1; i <= count; i++) {
+      const suffix = String(10000 + syntheticIdx++).slice(-5);
       const b = await prisma.user.create({
         data: {
           name: `${prefix} Buyer ${i}`,
-          phone: `91000${Math.floor(10000 + Math.random() * 90000)}`,
+          phone: `91000${suffix}`,
           role: "BUYER",
         },
       });
@@ -629,6 +633,22 @@ async function main() {
       attempts: 0,
     },
   });
+
+  // Ensure every seeded booking with a razorpayOrderId has a corresponding BookingOrder row
+  const allSeededBookings = await prisma.booking.findMany({
+    where: { razorpayOrderId: { not: null } },
+  });
+  for (const bk of allSeededBookings) {
+    if (bk.razorpayOrderId) {
+      await prisma.bookingOrder.create({
+        data: {
+          bookingId: bk.id,
+          razorpayOrderId: bk.razorpayOrderId,
+          amount: bk.amountPaid,
+        },
+      });
+    }
+  }
 
   // Seed sample notifications for demo buyer
   await prisma.notification.create({
