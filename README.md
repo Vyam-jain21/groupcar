@@ -1,199 +1,123 @@
-# GroupCar — India's Group Car Buying Platform
+# 🚗 GroupCar
 
-> **"Buy Together. Save Together."**  
-> India's premier collective automotive marketplace connecting local car buyers with authorized brand dealerships to unlock wholesale group pricing.
+**Buy a new car together. Save together.**
 
----
+GroupCar is a group-buying platform for new cars in India. Buyers in the same city join a deal for the same car. When enough people join, the dealership gives everyone a lower group price.
 
-## 1. Project Overview & Business Logic
+> ₹10,00,000 car · 20 buyers · ₹9,45,000 group price · **₹55,000 saved per buyer**
 
-GroupCar solves the solitary stress and opacity of negotiating new car purchases in India. Instead of one individual bargaining at a showroom, verified buyers in the same city (e.g. Rohtak, Delhi NCR) pool together for the same car model. When enough buyers join with refundable booking deposits, the platform unlocks special discounted group tariffs agreed with authorized dealerships.
-
-### Example Economics
-- **Standard Ex-Showroom Price:** ₹10,00,000
-- **Required Group Target:** 20 Buyers
-- **Authorized Dealership Group Price:** ₹9,45,000
-- **Direct Individual Savings:** ₹55,000
-- **Total Campaign Customer Savings:** ₹11,00,000
-- **Refundable Booking Deposit:** ₹5,000
-
-### Important Business & Compliance Principle
-GroupCar is a technology marketplace and group-buying facilitator. It **does not sell, broker, or own motor vehicles**. All vehicle invoicing, delivery, remaining payment, state RTO registration, warranties, and insurance are finalized directly at the authorized OEM brand showroom. Indicative group discounts are clearly labeled and require written dealership quotation approval.
+<!-- Add 2-3 screenshots here, for example:
+![Home page](docs/home.png)
+-->
 
 ---
 
-## 2. Core Features
+## How it works
 
-### A. Buyer Experience
-- **City-First Deals Discovery:** Filter and search deals in Rohtak, Delhi NCR, and surrounding regions.
-- **Multi-Facet Filters & Sorting:** Filter by Brand, Fuel Type, Transmission, Budget Range, and Campaign Status; sort by highest savings, lowest group price, popularity, or ending soonest.
-- **Automotive Pricing Breakdown:** Transparent Indian price calculator detailing Ex-showroom, state RTO estimates (~8%), 1+3 year insurance, accessories/Fastag, net on-road, deposit paid, and showroom payable balance.
-- **Deposit Security (100% Refundable):** ₹5,000 refundable security deposit collected via Razorpay in INR.
-- **Real-Time Group Progress:** Dynamic progress bar showing confirmed paid buyers vs. required threshold.
-- **Deal Countdown:** Live countdown timers with automated transition to expired if the target is not reached before deadline.
-- **WhatsApp Dynamic Sharing:** 1-click sharing of deals to friends or local automotive buyer groups with pre-filled invitations and dynamic links.
-- **Personalized Buyer Dashboard:** Track joined campaigns, view payment receipts, access showroom handover instructions for unlocked deals, and submit refund requests on expired campaigns.
+1. **Join:** pick a car deal in your city and pay a small, refundable booking deposit (default ₹5,000).
+2. **Unlock:** when the target number of buyers is reached before the deadline, the deal unlocks.
+3. **Save:** buy the car directly from the dealership at the group price. If the target is missed, every deposit is refunded.
 
-### B. Dealership Portal
-- **Territory Showroom Management:** Dealers view campaigns assigned to their showroom and city.
-- **Quotation Submission:** Dealers submit formal group quotations specifying proposed ex-showroom tariffs, vehicle batch size, validity window, free perks (e.g. 3-Year RSA, mats, teflon coating), and delivery commitments.
-- **Buyer Privacy & Data Protection:** Customer contact information is strictly protected and only released once the deal reaches target and transitions to `UNLOCKED`.
-- **Batch Delivery Management:** Export confirmed buyer allotment lists with verified booking deposit timestamps.
+GroupCar is a technology marketplace. It does **not** sell cars. Invoicing, delivery, registration and the remaining payment happen directly with the dealership.
 
-### C. Platform Administration
-- **Executive Analytics:** Visual charts using Recharts for daily booking volume, collections, and brand coverage.
-- **Deal Lifecycle Control:** Launch new deals, update milestones, or cancel deals with automated refund eligibility.
-- **Quotation Approvals:** Approve dealer quotations to automatically update official customer-facing group prices.
-- **Dealer Governance:** Approve or suspend dealership franchises.
-- **Refund Gateway Execution:** Process customer refund requests through Razorpay API with idempotency and audit logs.
-- **Immutable Audit Trails:** Complete chronological logging of logins, payments, deals unlocked, quotations, and refunds.
+## Features
 
----
+| Buyers | Dealers | Admins |
+|---|---|---|
+| Browse deals by city, brand, fuel and budget | Dealer dashboard for their own deals | Manage cars, dealers, cities and deals |
+| Live progress bar and countdown | Submit price quotations | Approve or reject quotations |
+| Join with phone OTP login | See consenting buyers after a deal unlocks | Process refunds, retry failed refunds |
+| Request refunds from the dashboard | | Analytics and commission tracking |
 
-## 3. Technology Stack
+## Tech stack
 
-- **Frontend:** Next.js 14 App Router, TypeScript, Tailwind CSS, Lucide React icons, Recharts.
-- **Backend:** Next.js Server Actions & API Routes, TypeScript, Prisma ORM.
-- **Database:** SQLite for local zero-dependency development (`file:./dev.db`), easily switchable to PostgreSQL in production via `DATABASE_URL`.
-- **Authentication:** Passwordless Phone OTP with console delivery in development and secure HTTP-only JWT session cookies (`jose`).
-- **Payments:** Razorpay Test Mode integration, HMAC-SHA256 signature verification, webhook processing, refund API, and built-in Development Test Payment Simulator.
+Next.js 14 (App Router) · TypeScript · Tailwind CSS · Prisma · SQLite (dev) / PostgreSQL (production) · Razorpay · Zod · MSG91 (SMS OTP)
 
----
+## Quick start
 
-## 4. Getting Started Locally
-
-### Prerequisites
-- Node.js `v18.17.0` or higher (Tested with Node `v24.14.0`)
-- npm `v9.0.0` or higher
-
-### Installation
+You need [Node.js](https://nodejs.org) 20 or newer and [Git](https://git-scm.com).
 
 ```bash
-# 1. Install dependencies
+git clone https://github.com/Vyam-jain21/groupcar.git
+cd groupcar
+cp .env.example .env        # Windows: copy .env.example .env
 npm install
-
-# 2. Configure environment
-cp .env.example .env
-
-# 3. Synchronize database schema
 npm run db:push
-
-# 4. Seed realistic Indian automotive demo data
 npm run db:seed
-
-# 5. Run automated test suites
-npm test
-
-# 6. Start development server
 npm run dev
 ```
 
-The application will be live at: **`http://localhost:3000`**
+Open **http://localhost:3000**. Before the first run, edit `.env` and set `NEXTAUTH_SECRET` to any text of at least 32 characters.
 
----
+### Demo accounts (development only)
 
-## 5. Pre-configured Demo Accounts
+Log in with the phone number and the OTP **123456**.
 
-Use the **"Switch Role"** button in the navigation header, or sign in using phone OTP:
+| Role | Name | Phone |
+|---|---|---|
+| Buyer | Rahul Verma | `9123456789` |
+| Dealer (Rohtak) | Rajesh Sharma | `9888888888` |
+| Dealer (Delhi) | Vikram Malhotra | `9777777777` |
+| Admin | GroupCar Ops | `9999999999` |
 
-| Role | Name | Phone Number | OTP Code | Description |
-| :--- | :--- | :--- | :--- | :--- |
-| **Buyer** | Rahul Verma | `9123456789` | `123456` | Joined in Nexon Rohtak and Creta Delhi |
-| **Dealer (Rohtak)** | Rajesh Sharma | `9888888888` | `123456` | Shree Ram Tata Motors (Rohtak) |
-| **Dealer (Delhi)** | Vikram Malhotra | `9777777777` | `123456` | Apex Hyundai Plaza (South Delhi) |
-| **Dealer (Delhi)** | Amit Verma | `9666666666` | `123456` | DD Motors Maruti Arena (Okhla) |
-| **Platform Admin** | GroupCar Ops | `9999999999` | `123456` | Super Administrator with full control |
+The seed data includes open, almost-unlocked, unlocked and expired deals, so you can try every flow.
 
-> **Development OTP Note:** In local development, the 6-digit OTP code is logged directly to the server terminal. You can also use code `123456` or the displayed test code for instant access.
+### Scripts
 
----
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm run build` | Create a production build |
+| `npm test` | Run the business and security tests (uses a separate `test.db`) |
+| `npm run db:push` | Create or update database tables |
+| `npm run db:seed` | Add sample data |
 
-## 6. Seeded Deals & Testing Scenarios
+## Payments (test mode)
 
-1. **Tata Nexon (Rohtak) — OPEN:** 14/20 buyers joined. Indicative group price ₹9,45,000 (Save ₹55,000). Perfect for testing the booking checkout flow!
-2. **Hyundai Creta (Delhi) — UNLOCKED:** 15/15 target reached! Approved dealer quotation active. Demonstrates showroom instructions and authorized buyer allotment release.
-3. **Mahindra XUV 3XO (Delhi) — ALMOST UNLOCKED:** 19/20 buyers joined. Joining this deal with 1 buyer immediately triggers Rule 3 and unlocks the deal!
-4. **Kia Seltos (Delhi) — EXPIRED:** Campaign ended without meeting threshold. Demonstrates Rule 4 & 8: bookings are marked `REFUND_ELIGIBLE`, buyer can request refund, and admin can process it.
-5. **Maruti Suzuki Brezza (Rohtak) — OPEN:** 8/18 buyers joined.
-6. **Tata Nexon (Delhi) — OPEN:** 6/15 buyers joined.
+Without Razorpay keys, a built-in payment simulator is used so you can test checkout locally. To use real Razorpay **test** keys, set these in `.env`:
 
----
-
-## 7. Razorpay Test Configuration & Dev Simulator
-
-In `.env`, configure your Razorpay Test API keys:
-```env
-RAZORPAY_KEY_ID="rzp_test_YOUR_KEY_ID"
-RAZORPAY_KEY_SECRET="YOUR_KEY_SECRET"
-RAZORPAY_WEBHOOK_SECRET="YOUR_WEBHOOK_SECRET"
+```
+RAZORPAY_KEY_ID="rzp_test_..."
+RAZORPAY_KEY_SECRET="..."
+RAZORPAY_WEBHOOK_SECRET="..."
 ```
 
-### Development Payment Simulator
-If Razorpay keys are not provided or remain at demo placeholders, GroupCar automatically falls back to the **Development Payment Simulator**. It performs full server-side order generation, test transaction logging, idempotency checks, and deal unlocking without charging real cards.
+## Security highlights
 
----
+- The `123456` OTP, the dev OTP display and the payment simulator are **disabled in production**.
+- Phone OTPs are hashed, limited to 5 attempts, and rate limited per phone and per IP.
+- Payments are checked on the server: signature, booking owner, order ID and amount.
+- Webhooks are idempotent. Duplicate payments are recorded and refunded.
+- Refunds are processed once, with automatic reconciliation against Razorpay before any retry.
+- Public pages never show buyer names or phone numbers.
+- The app refuses to start in production without strong secrets.
 
-## 8. Critical Business Rules Implemented
+## Before going live
 
-- **Rule 1: One booking per buyer per deal:** Enforced at the Prisma schema level with a compound unique index `@@unique([userId, dealId])` and server-side checks.
-- **Rule 2: Only paid bookings count:** Only verified payments (`paymentStatus: 'PAID'`) count towards target.
-- **Rule 3: Transactional deal unlocking:** When paid count hits target, the deal status shifts to `UNLOCKED`, timestamps are recorded, and buyers and dealers are notified.
-- **Rule 4: Safe deal expiry:** Expired deals stop new bookings, transition to `EXPIRED`, and flag paid bookings as `REFUND_ELIGIBLE`.
-- **Rule 5: Dealer quotation governance:** Separate fields for indicative group price, dealer proposed price, and admin approved price.
-- **Rule 6: Admin deal cancellation:** Admin can cancel deals with audit logs; buyers are marked eligible for 100% refund.
-- **Rule 7: Webhook & payment idempotency:** Double submissions or duplicate webhooks return cleanly without double-counting.
-- **Rule 8: Refund safety state machine:** Transitions through `REFUND_ELIGIBLE` -> `REFUND_REQUESTED` -> `REFUND_PROCESSING` -> `REFUNDED` with gateway references.
+- [ ] Set `NEXTAUTH_SECRET` (32+ characters), `DATABASE_URL`, and the Razorpay keys and webhook secret
+- [ ] Switch the Prisma datasource to PostgreSQL and use `prisma migrate deploy`
+- [ ] Set `SMS_PROVIDER`, `MSG91_AUTH_KEY` and `MSG91_TEMPLATE_ID` (India also needs DLT template registration)
+- [ ] Add the Razorpay webhook URL `/api/webhooks/razorpay` for `payment.captured` and `order.paid`
+- [ ] Upgrade Next.js to a patched version (`npm audit`)
+- [ ] Get a legal review of deposit handling (RBI payment-aggregator rules, GST, DPDP Act) before using real money
 
----
+Never commit a real `.env` file.
 
-## 9. Production Build & Deployment
+## Project structure
 
-To verify the production build:
-```bash
-npm run build
-npm run start
 ```
-Switch to PostgreSQL for production by setting `DATABASE_URL="postgresql://user:password@host:5432/groupcar"` and updating `provider = "postgresql"` in `prisma/schema.prisma`.
-
----
-
-## 10. Production checklist
-
-Before deploying GroupCar to a live production environment, verify every item below:
-
-### 1. Required Environment Variables
-In production (`NODE_ENV=production`), the application validates startup secrets and throws an error if any required variable is missing or left at a placeholder:
-- `DATABASE_URL`: Production PostgreSQL connection URI (e.g., Supabase, Neon, AWS RDS).
-- `NEXTAUTH_SECRET`: Cryptographically random secret of **at least 32 characters** used to sign JWT sessions and hash OTPs (`openssl rand -base64 32`).
-- `RAZORPAY_KEY_ID`: Live Razorpay Key ID (e.g., `rzp_live_...`).
-- `RAZORPAY_KEY_SECRET`: Live Razorpay Key Secret.
-- `RAZORPAY_WEBHOOK_SECRET`: Webhook signing secret matching the Razorpay dashboard configuration.
-- `SMS_PROVIDER`: Set to `"msg91"` in production for real SMS OTP delivery.
-- `MSG91_AUTH_KEY` & `MSG91_TEMPLATE_ID`: Required when `SMS_PROVIDER="msg91"`. **India DLT Note:** Sending OTP SMS in India requires an approved SMS provider account (such as MSG91) and TRAI **DLT (Distributed Ledger Technology) entity & template registration** before OTPs will be delivered to users.
-- Never commit a real `.env` file to version control (`.gitignore` excludes `.env` and `.env*` while keeping `.env.example`).
-
-### 2. Switch Prisma Datasource to PostgreSQL
-Before deploying, update `prisma/schema.prisma` to change the datasource `provider` from `"sqlite"` to `"postgresql"` and run your PostgreSQL schema migrations against `DATABASE_URL`.
-
-### 3. Configure Razorpay Webhook URL
-In the Razorpay Dashboard under **Webhooks**, configure your production endpoint URL to `/api/webhooks/razorpay` (e.g., `https://yourdomain.com/api/webhooks/razorpay`), enable `payment.captured` and `order.paid` events, and set the exact same secret in `RAZORPAY_WEBHOOK_SECRET`.
-
-### 4. Development Bypasses Disabled in Production
-When `NODE_ENV` is `"production"`:
-- The universal `"123456"` OTP bypass and `devOtp` response field are completely disabled, and IP/phone rate limits are enforced via the database.
-- The `/api/payments/simulate-dev` payment simulator strictly returns `403 Forbidden`.
-- Demo UI banners, role-switcher menus, and 1-click demo login shortcuts are hidden and disabled.
-
-### 5. Automated Verification & Testing Commands
-```bash
-# Run isolated security & business logic test suite against test.db:
-npm test
-
-# Verify production build compilation and static optimization:
-npm run build
+prisma/                 database schema and seed data
+src/app/                pages and API routes
+src/server/services/    booking, payment and deal logic
+src/lib/                auth, Razorpay, SMS and helpers
+src/components/         UI components
+tests/                  business and security tests
 ```
 
-### 6. Legal & RBI Payment-Aggregator Review
-- **Marketplace Facilitator Status:** GroupCar acts solely as an intermediary technology marketplace connecting buyers with authorized OEM dealerships and does not buy, sell, inventory, or register vehicles.
-- **Legal & RBI Review:** Refundable booking deposits collected from customers require formal legal and Reserve Bank of India (RBI) payment-aggregator / nodal-account compliance review before collecting real money in production.
-- **Showroom Handover & Invoicing:** Final vehicle invoices, RTO registration, road tax, insurance, and delivery are handled exclusively between the authorized dealership and the buyer.
+## Status
+
+A working prototype. It is not production ready until the checklist above is complete.
+
+## License
+
+No license has been chosen yet. All rights reserved by the author.
