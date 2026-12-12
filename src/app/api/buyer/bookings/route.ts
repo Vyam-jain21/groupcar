@@ -31,6 +31,9 @@ export async function GET() {
           orderBy: { createdAt: "desc" },
         },
         refund: true,
+        excessPayments: {
+          orderBy: { createdAt: "desc" },
+        },
       },
       orderBy: { createdAt: "desc" },
     });
@@ -47,6 +50,7 @@ export async function GET() {
         paymentStatus: b.paymentStatus,
         razorpayPaymentId: b.razorpayPaymentId,
         paidAt: b.paidAt,
+        priceChangeRefundUntil: b.priceChangeRefundUntil,
         createdAt: b.createdAt,
         deal: {
           id: deal.id,
@@ -69,6 +73,7 @@ export async function GET() {
         },
         payments: b.payments,
         refund: b.refund,
+        excessPayments: b.excessPayments,
       };
     });
 

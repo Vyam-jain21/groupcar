@@ -28,7 +28,10 @@ export async function POST(req: Request) {
 
     const result = await generateAndSendOTP(parsed.data.phone, clientIp);
     if (!result.success) {
-      return NextResponse.json(result, { status: 429 });
+      return NextResponse.json(
+        { success: false, message: result.message },
+        { status: result.statusCode || 429 }
+      );
     }
 
     return NextResponse.json(result);

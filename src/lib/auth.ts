@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import crypto from "crypto";
 import { prisma } from "./prisma";
 import { UserSession } from "@/types";
+import { getSmsProvider } from "./sms";
 
 function getJwtSecret(): Uint8Array {
   const secret = process.env.NEXTAUTH_SECRET;
@@ -147,16 +148,23 @@ export async function checkIpRateLimit(
 export async function generateAndSendOTP(
   phone: string,
   clientIp?: string
-): Promise<{ success: boolean; devOtp?: string; message: string }> {
+): Promise<{ success: boolean; devOtp?: string; message: string; statusCode?: number }> {
+  // Fail fast in production if SMS provider is not configured
+  const smsProvider = getSmsProvider();
+
   // Normalize phone (strip spaces/dashes)
   const cleanPhone = phone.replace(/\D/g, "");
   if (cleanPhone.length !== 10) {
-    return { success: false, message: "Please enter a valid 10-digit mobile number" };
+    return { success: false, statusCode: 400, message: "Please enter a valid 10-digit mobile number" };
   }
 
   // IP rate limiting
   if (clientIp && !(await checkIpRateLimit(clientIp))) {
-    return { success: false, message: "Too many OTP requests from this network. Please wait a minute." };
+    return {
+      success: false,
+      statusCode: 429,
+      message: "Too many OTP requests from this network. Please wait a minute.",
+    };
   }
 
   // Phone rate limit: 1 OTP every 45 seconds
@@ -168,7 +176,11 @@ export async function generateAndSendOTP(
   });
 
   if (recentOtp) {
-    return { success: false, message: "Please wait 45 seconds before requesting another OTP." };
+    return {
+      success: false,
+      statusCode: 429,
+      message: "Please wait 45 seconds before requesting another OTP.",
+    };
   }
 
   // Generate 6-digit code
@@ -176,7 +188,7 @@ export async function generateAndSendOTP(
   const otpHash = hashOtp(cleanPhone, otp);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
-  await prisma.otpVerification.create({
+  const otpRecord = await prisma.otpVerification.create({
     data: {
       phone: cleanPhone,
       otpHash,
@@ -185,7 +197,17 @@ export async function generateAndSendOTP(
     },
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  const smsResult = await smsProvider.sendOtp({ phone: cleanPhone, otp });
+  if (!smsResult.success) {
+    await prisma.otpVerification.delete({ where: { id: otpRecord.id } }).catch(() => {});
+    return {
+      success: false,
+      statusCode: 502,
+      message: "Unable to deliver OTP right now. Please try again later.",
+    };
+  }
+
+  if (process.env.NODE_ENV !== "production" && smsProvider.name !== "console") {
     console.log(`\n==================================================`);
     console.log(`[GROUPCAR DEV OTP] Mobile: +91 ${cleanPhone} | Code: ${otp}`);
     console.log(`==================================================\n`);

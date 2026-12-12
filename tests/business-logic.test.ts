@@ -50,26 +50,28 @@ async function runAllTests() {
   console.log("=======================================================\n");
 
   console.log("🔄 Initializing isolated test database (test.db)...");
-  execSync("npx prisma db push --schema=prisma/schema.prisma --skip-generate", {
+  execSync("npx prisma db push --schema=prisma/schema.prisma --accept-data-loss", {
     env: { ...process.env, DATABASE_URL: "file:./test.db" },
     stdio: "pipe",
   });
 
   // Dynamically import modules AFTER process.env.DATABASE_URL is bound to test.db
   const { PrismaClient } = await import("@prisma/client");
-  const { verifyRazorpaySignature } = await import("../src/lib/razorpay");
+  const { verifyRazorpaySignature, isRazorpayTestMode, setDevRazorpayAdapter } = await import("../src/lib/razorpay");
   const { formatINR, formatCompactINR, calculatePriceBreakdown, toPaise } = await import("../src/lib/currency");
   const { mapPublicDeal } = await import("../src/lib/publicDeal");
-  const { checkIpRateLimit } = await import("../src/lib/auth");
+  const { checkIpRateLimit, generateAndSendOTP } = await import("../src/lib/auth");
   const {
     initiateBooking,
     markBookingPaid,
     requestBuyerRefund,
     processAdminRefund,
+    processAdminExcessRefund,
   } = await import("../src/server/services/bookingService");
-  const { refreshDealStatus } = await import("../src/server/services/dealService");
+  const { refreshDealStatus, reviewDealerQuotation } = await import("../src/server/services/dealService");
   const { POST: razorpayWebhookPost } = await import("../src/app/api/webhooks/razorpay/route");
   const { POST: otpSendPost } = await import("../src/app/api/auth/otp/send/route");
+  const { GET: dealsGet } = await import("../src/app/api/deals/route");
 
   const prisma = new PrismaClient();
 
@@ -80,6 +82,7 @@ async function runAllTests() {
     await prisma.commission.deleteMany();
     await prisma.auditLog.deleteMany();
     await prisma.notification.deleteMany();
+    await prisma.excessPayment.deleteMany();
     await prisma.refund.deleteMany();
     await prisma.payment.deleteMany();
     await prisma.booking.deleteMany();
@@ -668,6 +671,473 @@ async function runAllTests() {
       "/api/auth/otp/send allows 5 requests per minute for a forwarded IP"
     );
     assert(routeStatuses[5] === 429, "/api/auth/otp/send returns HTTP 429 on the 6th request from the same IP");
+
+    // TEST 13 (P1-1): Duplicate/Excess Payment Recording, Simultaneous Race & Unpaid Order Reuse
+    console.log("\n📦 Test 13 (P1-1): Duplicate Payment Excess Refunds & Order Reuse");
+    const dealExcess = await prisma.deal.create({
+      data: {
+        carId: car.id,
+        dealerId: dealer.id,
+        cityId: city.id,
+        normalPrice: 1500000,
+        groupPrice: 1400000,
+        targetBuyers: 3,
+        bookingAmount: 5000,
+        deadline: deadlineFuture,
+        status: "OPEN",
+      },
+    });
+
+    const buyer9 = await prisma.user.create({
+      data: { name: "Buyer Nine", phone: "9800000010", role: "BUYER", cityId: city.id },
+    });
+
+    const b9Order1 = await initiateBooking({ userId: buyer9.id, dealId: dealExcess.id, consent: true });
+    const b9Order2 = await initiateBooking({ userId: buyer9.id, dealId: dealExcess.id, consent: true });
+
+    // Buyer pays Order 1
+    await markBookingPaid({
+      bookingId: b9Order1.bookingId,
+      orderId: b9Order1.orderId,
+      paymentId: "pay_excess_primary_1",
+      expectedUserId: buyer9.id,
+    });
+
+    // Buyer also pays Order 2 (different payment ID!)
+    const excessRes: any = await markBookingPaid({
+      bookingId: b9Order1.bookingId,
+      orderId: b9Order2.orderId,
+      paymentId: "pay_excess_duplicate_2",
+      expectedUserId: buyer9.id,
+    });
+    assert(excessRes.success === true, "Second capture on already-PAID booking returns success cleanly");
+
+    const b9PaymentsCount = await prisma.payment.count({ where: { bookingId: b9Order1.bookingId } });
+    const b9ExcessList = await prisma.excessPayment.findMany({ where: { bookingId: b9Order1.bookingId } });
+    assert(b9PaymentsCount === 2, "Both distinct captures are saved in Payment table");
+    assert(b9ExcessList.length === 1, "ExcessPayment row is created for second capture");
+    assert(b9ExcessList[0]?.status === "REFUND_ELIGIBLE", "ExcessPayment starts as REFUND_ELIGIBLE");
+
+    // Repeated call with same duplicate payment ID is deduplicated
+    await markBookingPaid({
+      bookingId: b9Order1.bookingId,
+      orderId: b9Order2.orderId,
+      paymentId: "pay_excess_duplicate_2",
+      expectedUserId: buyer9.id,
+    });
+    const b9ExcessAfterRepeat = await prisma.excessPayment.count({ where: { bookingId: b9Order1.bookingId } });
+    assert(b9ExcessAfterRepeat === 1, "Duplicate call with same excess payment ID does not create another row");
+
+    // Buyer still counts only once toward target
+    const paidBookingsOnExcessDeal = await prisma.booking.count({
+      where: { dealId: dealExcess.id, paymentStatus: "PAID" },
+    });
+    assert(paidBookingsOnExcessDeal === 1, "Buyer with duplicate payment counts only once toward deal target");
+
+    // Simultaneous verify + webhook with 2 distinct payment IDs on a fresh booking
+    const buyer10 = await prisma.user.create({
+      data: { name: "Buyer Ten", phone: "9800000011", role: "BUYER", cityId: city.id },
+    });
+    const b10Order1 = await initiateBooking({ userId: buyer10.id, dealId: dealExcess.id, consent: true });
+    const b10Order2 = await initiateBooking({ userId: buyer10.id, dealId: dealExcess.id, consent: true });
+
+    const raceWhBody = JSON.stringify({
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_race_wh_2",
+            order_id: b10Order2.orderId,
+            amount: toPaise(5000),
+            notes: { bookingId: b10Order1.bookingId },
+          },
+        },
+      },
+    });
+    await Promise.all([
+      markBookingPaid({
+        bookingId: b10Order1.bookingId,
+        orderId: b10Order1.orderId,
+        paymentId: "pay_race_client_1",
+        expectedUserId: buyer10.id,
+      }),
+      razorpayWebhookPost(
+        new Request("http://localhost:3000/api/webhooks/razorpay", {
+          method: "POST",
+          headers: { "x-razorpay-signature": signWebhookBody(raceWhBody) },
+          body: raceWhBody,
+        })
+      ),
+    ]);
+    const b10Payments = await prisma.payment.count({ where: { bookingId: b10Order1.bookingId } });
+    const b10Excess = await prisma.excessPayment.count({ where: { bookingId: b10Order1.bookingId } });
+    assert(b10Payments === 2 && b10Excess === 1, "Simultaneous client verify + webhook records 2 Payments and 1 ExcessPayment");
+
+    // Admin processes excess payment refund
+    const excessRefundRes = await processAdminExcessRefund({
+      adminUserId: adminUser.id,
+      excessPaymentId: b9ExcessList[0].id,
+    });
+    assert(excessRefundRes.success === true, "Admin successfully processes ExcessPayment refund");
+    const b9BookingStillPaid = await prisma.booking.findUnique({ where: { id: b9Order1.bookingId } });
+    const b9ExcessUpdated = await prisma.excessPayment.findUnique({ where: { id: b9ExcessList[0].id } });
+    assert(
+      b9BookingStillPaid?.paymentStatus === "PAID" && b9ExcessUpdated?.status === "REFUNDED",
+      "ExcessPayment becomes REFUNDED while primary Booking remains PAID"
+    );
+
+    // Order reuse when Razorpay reports existing order as "created"
+    const buyer11 = await prisma.user.create({
+      data: { name: "Buyer Eleven", phone: "9800000012", role: "BUYER", cityId: city.id },
+    });
+    const b11First = await initiateBooking({ userId: buyer11.id, dealId: dealExcess.id, consent: true });
+    setDevRazorpayAdapter({
+      fetchOrder: async (orderId) => ({
+        id: orderId,
+        status: "created",
+        amount: toPaise(5000),
+        currency: "INR",
+      }),
+    });
+    try {
+      const b11Reused = await initiateBooking({ userId: buyer11.id, dealId: dealExcess.id, consent: true });
+      const b11OrderCount = await prisma.bookingOrder.count({ where: { bookingId: b11First.bookingId } });
+      assert(
+        b11Reused.orderId === b11First.orderId && b11OrderCount === 1,
+        "initiateBooking reuses existing unpaid Razorpay order when status is 'created'"
+      );
+    } finally {
+      setDevRazorpayAdapter(null);
+    }
+
+    // TEST 14 (P1-2): Production SMS OTP Delivery & Failure Cleanup
+    console.log("\n📦 Test 14 (P1-2): SMS OTP Delivery (MSG91 & Production Fail-Fast)");
+    const origEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      SMS_PROVIDER: process.env.SMS_PROVIDER,
+      MSG91_AUTH_KEY: process.env.MSG91_AUTH_KEY,
+      MSG91_TEMPLATE_ID: process.env.MSG91_TEMPLATE_ID,
+      fetch: globalThis.fetch,
+    };
+    try {
+      (process.env as any).NODE_ENV = "production";
+      delete process.env.SMS_PROVIDER;
+      delete process.env.MSG91_AUTH_KEY;
+      delete process.env.MSG91_TEMPLATE_ID;
+
+      await assertRejects(
+        () => generateAndSendOTP("9822222201"),
+        "Production fails fast when SMS_PROVIDER is not configured",
+        "SMS_PROVIDER"
+      );
+
+      process.env.SMS_PROVIDER = "msg91";
+      process.env.MSG91_AUTH_KEY = "test_msg91_auth_key_real";
+      process.env.MSG91_TEMPLATE_ID = "test_tmpl_12345";
+
+      // Mock fetch failure -> OTP row must be deleted
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ type: "error", message: "Invalid template" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        })) as any;
+
+      const failOtpRes = await generateAndSendOTP("9822222202");
+      const failOtpCount = await prisma.otpVerification.count({ where: { phone: "9822222202" } });
+      assert(failOtpRes.success === false, "OTP send returns generic failure when MSG91 rejects request");
+      assert(failOtpCount === 0, "Stored OtpVerification row is deleted when SMS delivery fails");
+
+      // Mock fetch success -> OTP row kept, devOtp omitted in production, MSG91 v5 endpoint called
+      let calledUrl = "";
+      let calledAuthKey = "";
+      globalThis.fetch = (async (input: any, init?: any) => {
+        calledUrl = String(input);
+        calledAuthKey = init?.headers?.authkey || "";
+        return new Response(JSON.stringify({ type: "success", request_id: "req_msg91_ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as any;
+
+      const okOtpRes = await generateAndSendOTP("9822222203");
+      const okOtpCount = await prisma.otpVerification.count({ where: { phone: "9822222203" } });
+      assert(okOtpRes.success === true && okOtpRes.devOtp === undefined, "Production OTP succeeds without exposing devOtp");
+      assert(okOtpCount === 1, "OtpVerification row is saved when MSG91 accepts request");
+      assert(
+        calledUrl.startsWith("https://control.msg91.com/api/v5/otp") &&
+          calledUrl.includes("mobile=919822222203") &&
+          calledUrl.includes("template_id=test_tmpl_12345") &&
+          calledAuthKey === "test_msg91_auth_key_real",
+        "MSG91 v5 OTP API called with expected endpoint, query params, and authkey header"
+      );
+    } finally {
+      (process.env as any).NODE_ENV = origEnv.NODE_ENV;
+      if (origEnv.SMS_PROVIDER === undefined) delete process.env.SMS_PROVIDER;
+      else process.env.SMS_PROVIDER = origEnv.SMS_PROVIDER;
+      if (origEnv.MSG91_AUTH_KEY === undefined) delete process.env.MSG91_AUTH_KEY;
+      else process.env.MSG91_AUTH_KEY = origEnv.MSG91_AUTH_KEY;
+      if (origEnv.MSG91_TEMPLATE_ID === undefined) delete process.env.MSG91_TEMPLATE_ID;
+      else process.env.MSG91_TEMPLATE_ID = origEnv.MSG91_TEMPLATE_ID;
+      globalThis.fetch = origEnv.fetch;
+    }
+
+    // TEST 15 (P1-3): Failed & Stale Refund Reconciliation + Retry
+    console.log("\n📦 Test 15 (P1-3): Refund Reconciliation & Retry");
+    const buyer12 = await prisma.user.create({
+      data: { name: "Buyer Twelve", phone: "9800000013", role: "BUYER", cityId: city.id },
+    });
+    const bookingRetryRefund = await prisma.booking.create({
+      data: {
+        userId: buyer12.id,
+        dealId: dealCancelled.id,
+        amountPaid: 5000,
+        paymentStatus: "REFUND_REQUESTED",
+        consentAt: new Date(),
+        razorpayOrderId: "order_retry_rfnd_1",
+        razorpayPaymentId: "pay_retry_rfnd_1",
+        paidAt: new Date(),
+      },
+    });
+    const failedRefundRow = await prisma.refund.create({
+      data: {
+        bookingId: bookingRetryRefund.id,
+        amount: 5000,
+        reason: "Testing failed refund retry",
+        status: "REFUND_REQUESTED",
+      },
+    });
+
+    try {
+      // Simulate gateway failure -> leaves REFUND_FAILED
+      setDevRazorpayAdapter({
+        fetchPaymentRefunds: async () => [],
+        executeRefund: async () => ({ success: false, refundId: "", message: "Gateway timeout" }),
+      });
+      await assertRejects(
+        () => processAdminRefund({ adminUserId: adminUser.id, refundId: failedRefundRow.id }),
+        "Gateway failure rejects and marks refund REFUND_FAILED",
+        "Gateway timeout"
+      );
+      const afterFail = await prisma.refund.findUnique({ where: { id: failedRefundRow.id } });
+      assert(afterFail?.status === "REFUND_FAILED", "Refund status set to REFUND_FAILED on failure");
+
+      // Reconcile when Razorpay already has the refund -> updates local status WITHOUT creating another refund
+      let executeCalled = false;
+      setDevRazorpayAdapter({
+        fetchPaymentRefunds: async () => [
+          {
+            id: "rfnd_reconciled_existing_1",
+            status: "processed",
+            notes: { refundId: failedRefundRow.id },
+          },
+        ],
+        executeRefund: async () => {
+          executeCalled = true;
+          return { success: true, refundId: "rfnd_should_not_create" };
+        },
+      });
+      const reconciledRes: any = await processAdminRefund({
+        adminUserId: adminUser.id,
+        refundId: failedRefundRow.id,
+      });
+      assert(
+        reconciledRes.success === true && reconciledRes.reconciled === true && !executeCalled,
+        "Retry reconciles existing Razorpay refund without creating a duplicate"
+      );
+      const afterReconcile = await prisma.refund.findUnique({ where: { id: failedRefundRow.id } });
+      assert(
+        afterReconcile?.status === "REFUNDED" && afterReconcile?.providerRefundId === "rfnd_reconciled_existing_1",
+        "Reconciled refund updates local status and providerRefundId"
+      );
+
+      // Stale REFUND_PROCESSING (> 10 minutes old) can be retried; fresh REFUND_PROCESSING cannot
+      const buyer13 = await prisma.user.create({
+        data: { name: "Buyer Thirteen", phone: "9800000014", role: "BUYER", cityId: city.id },
+      });
+      const bookingStale = await prisma.booking.create({
+        data: {
+          userId: buyer13.id,
+          dealId: dealCancelled.id,
+          amountPaid: 5000,
+          paymentStatus: "REFUND_REQUESTED",
+          consentAt: new Date(),
+          razorpayOrderId: "order_stale_rfnd_1",
+          razorpayPaymentId: "pay_stale_rfnd_1",
+          paidAt: new Date(),
+        },
+      });
+      const staleRefund = await prisma.refund.create({
+        data: {
+          bookingId: bookingStale.id,
+          amount: 5000,
+          reason: "Stale processing test",
+          status: "REFUND_PROCESSING",
+        },
+      });
+      // Fresh REFUND_PROCESSING must be rejected
+      await assertRejects(
+        () => processAdminRefund({ adminUserId: adminUser.id, refundId: staleRefund.id }),
+        "Fresh REFUND_PROCESSING (< 10 min) is rejected",
+        "not eligible"
+      );
+      // Age updatedAt to 15 minutes ago via parameterized raw query so Prisma @updatedAt doesn't overwrite it
+      const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000);
+      await prisma.$executeRaw`UPDATE Refund SET updatedAt = ${fifteenMinAgo} WHERE id = ${staleRefund.id}`;
+      setDevRazorpayAdapter({
+        fetchPaymentRefunds: async () => [],
+        executeRefund: async () => ({ success: true, refundId: "rfnd_stale_retried_ok" }),
+      });
+      const staleRetryRes = await processAdminRefund({ adminUserId: adminUser.id, refundId: staleRefund.id });
+      assert(staleRetryRes.success === true, "Stale REFUND_PROCESSING (> 10 min) can be retried by admin");
+    } finally {
+      setDevRazorpayAdapter(null);
+    }
+
+    // TEST 16 (P2-4): Brand Filter Accepts ID or Exact Name
+    console.log("\n📦 Test 16 (P2-4): Brand Filter by ID or Name");
+    const byIdRes = await dealsGet(new Request(`http://localhost:3000/api/deals?brand=${encodeURIComponent(brand.id)}`));
+    const byIdJson = await byIdRes.json();
+    const byNameRes = await dealsGet(
+      new Request(`http://localhost:3000/api/deals?brand=${encodeURIComponent(brand.name)}`)
+    );
+    const byNameJson = await byNameRes.json();
+    const unknownBrandRes = await dealsGet(new Request("http://localhost:3000/api/deals?brand=NonExistentBrand"));
+    const unknownBrandJson = await unknownBrandRes.json();
+    assert(byIdJson.success && byIdJson.count > 0, "/api/deals filters deals by brand ID");
+    assert(byNameJson.success && byNameJson.count === byIdJson.count, "/api/deals filters deals by exact brand name");
+    assert(unknownBrandJson.success && unknownBrandJson.count === 0, "/api/deals returns 0 deals for unknown brand");
+
+    // TEST 17 (P2-5): Price-Change Refund Window (Increase vs Decrease on UNLOCKED Deal)
+    console.log("\n📦 Test 17 (P2-5): Price-Change Refund Window");
+    const buyer14 = await prisma.user.create({
+      data: { name: "Buyer Fourteen", phone: "9800000015", role: "BUYER", cityId: city.id },
+    });
+    const buyer15 = await prisma.user.create({
+      data: { name: "Buyer Fifteen", phone: "9800000016", role: "BUYER", cityId: city.id },
+    });
+    const dealPriceChange = await prisma.deal.create({
+      data: {
+        carId: car.id,
+        dealerId: dealer.id,
+        cityId: city.id,
+        normalPrice: 1500000,
+        groupPrice: 1400000,
+        targetBuyers: 2,
+        bookingAmount: 5000,
+        deadline: deadlineFuture,
+        status: "UNLOCKED",
+        unlockedAt: new Date(),
+      },
+    });
+    const b14 = await prisma.booking.create({
+      data: {
+        userId: buyer14.id,
+        dealId: dealPriceChange.id,
+        amountPaid: 5000,
+        paymentStatus: "PAID",
+        consentAt: new Date(),
+        razorpayOrderId: "order_pc_14",
+        razorpayPaymentId: "pay_pc_14",
+        paidAt: new Date(),
+      },
+    });
+    const b15 = await prisma.booking.create({
+      data: {
+        userId: buyer15.id,
+        dealId: dealPriceChange.id,
+        amountPaid: 5000,
+        paymentStatus: "PAID",
+        consentAt: new Date(),
+        razorpayOrderId: "order_pc_15",
+        razorpayPaymentId: "pay_pc_15",
+        paidAt: new Date(),
+      },
+    });
+
+    // Price DECREASE creates NO refund window
+    const lowerQuote = await prisma.dealerQuotation.create({
+      data: {
+        dealerId: dealer.id,
+        dealId: dealPriceChange.id,
+        proposedPrice: 1380000,
+        vehiclesCovered: 2,
+        offerValidity: deadlineFuture,
+        status: "PENDING",
+      },
+    });
+    await reviewDealerQuotation({ adminUserId: adminUser.id, quotationId: lowerQuote.id, action: "APPROVE" });
+    const b14AfterDecrease = await prisma.booking.findUnique({ where: { id: b14.id } });
+    assert(b14AfterDecrease?.priceChangeRefundUntil === null, "Price decrease creates no priceChangeRefundUntil window");
+    await assertRejects(
+      () => requestBuyerRefund({ userId: buyer14.id, bookingId: b14.id }),
+      "Booking on UNLOCKED deal after price decrease cannot request refund",
+      "not currently eligible"
+    );
+
+    // Price INCREASE sets 7-day refund window, keeps deal UNLOCKED, and notifies admin
+    const higherQuote = await prisma.dealerQuotation.create({
+      data: {
+        dealerId: dealer.id,
+        dealId: dealPriceChange.id,
+        proposedPrice: 1440000,
+        vehiclesCovered: 2,
+        offerValidity: deadlineFuture,
+        status: "PENDING",
+      },
+    });
+    await reviewDealerQuotation({ adminUserId: adminUser.id, quotationId: higherQuote.id, action: "APPROVE" });
+    const dealAfterIncrease = await prisma.deal.findUnique({ where: { id: dealPriceChange.id } });
+    const b14AfterIncrease = await prisma.booking.findUnique({ where: { id: b14.id } });
+    const adminNotif = await prisma.notification.findFirst({
+      where: { userId: adminUser.id, title: { contains: "Price Increased on Unlocked Deal" } },
+    });
+    assert(dealAfterIncrease?.status === "UNLOCKED", "UNLOCKED deal stays UNLOCKED after price increase");
+    assert(
+      b14AfterIncrease?.priceChangeRefundUntil !== null &&
+        b14AfterIncrease!.priceChangeRefundUntil! > new Date(Date.now() + 6 * 24 * 60 * 60 * 1000),
+      "Price increase sets ~7-day priceChangeRefundUntil window on PAID bookings"
+    );
+    assert(adminNotif !== null, "Admin is notified when price increases on an UNLOCKED deal");
+
+    const priceChangeRefund = await requestBuyerRefund({
+      userId: buyer14.id,
+      bookingId: b14.id,
+      reason: "Price increased beyond budget",
+    });
+    assert(
+      priceChangeRefund.status === "REFUND_REQUESTED",
+      "Buyer inside 7-day price-change window can request refund even on UNLOCKED deal"
+    );
+
+    // Expired price-change window must be rejected
+    await prisma.booking.update({
+      where: { id: b15.id },
+      data: { priceChangeRefundUntil: new Date(Date.now() - 60 * 1000) },
+    });
+    await assertRejects(
+      () => requestBuyerRefund({ userId: buyer15.id, bookingId: b15.id }),
+      "Expired price-change refund window is rejected",
+      "not currently eligible"
+    );
+
+    // TEST 18 (P2-6): isTestMode Flag
+    console.log("\n📦 Test 18 (P2-6): Checkout isTestMode Detection");
+    const bTestMode = await initiateBooking({ userId: buyer11.id, dealId: dealExcess.id, consent: true });
+    assert(bTestMode.isTestMode === true, "initiateBooking returns isTestMode: true in simulator/test mode");
+    const origRzpKey = process.env.RAZORPAY_KEY_ID;
+    const origRzpSecret = process.env.RAZORPAY_KEY_SECRET;
+    try {
+      process.env.RAZORPAY_KEY_ID = "rzp_live_testcheck123";
+      process.env.RAZORPAY_KEY_SECRET = "live_secret_testcheck123";
+      assert(isRazorpayTestMode() === false, "isRazorpayTestMode returns false for rzp_live_ keys");
+      process.env.RAZORPAY_KEY_ID = "rzp_test_testcheck123";
+      assert(isRazorpayTestMode() === true, "isRazorpayTestMode returns true for rzp_test_ keys");
+    } finally {
+      if (origRzpKey === undefined) delete process.env.RAZORPAY_KEY_ID;
+      else process.env.RAZORPAY_KEY_ID = origRzpKey;
+      if (origRzpSecret === undefined) delete process.env.RAZORPAY_KEY_SECRET;
+      else process.env.RAZORPAY_KEY_SECRET = origRzpSecret;
+    }
 
     // Summary
     console.log("\n=======================================================");

@@ -1,9 +1,17 @@
 import { prisma } from "@/lib/prisma";
-import { createRazorpayOrder, verifyRazorpaySignature, executeRazorpayRefund } from "@/lib/razorpay";
+import {
+  createRazorpayOrder,
+  verifyRazorpaySignature,
+  executeRazorpayRefund,
+  fetchRazorpayOrder,
+  fetchPaymentRefunds,
+  isRazorpayTestMode,
+} from "@/lib/razorpay";
 import { refreshDealStatus } from "./dealService";
 import { logAuditEvent } from "@/lib/audit";
 import { createInAppNotification } from "@/lib/notifications";
 import { formatINR } from "@/lib/currency";
+import { toPaise } from "@/lib/currency";
 
 export async function initiateBooking({
   userId,
@@ -69,6 +77,33 @@ export async function initiateBooking({
         },
       });
 
+  // Reuse an existing unpaid Razorpay order if Razorpay still reports it as "created"
+  if (existingBooking?.razorpayOrderId) {
+    const existingOrder = await fetchRazorpayOrder(existingBooking.razorpayOrderId);
+    if (
+      existingOrder &&
+      existingOrder.status === "created" &&
+      existingOrder.amount === toPaise(deal.bookingAmount)
+    ) {
+      return {
+        bookingId: booking.id,
+        orderId: existingOrder.id,
+        amount: existingOrder.amount,
+        currency: existingOrder.currency || "INR",
+        keyId: process.env.RAZORPAY_KEY_ID || "",
+        isSimulated: false,
+        isTestMode: isRazorpayTestMode(),
+        reusedOrder: true,
+        deal: {
+          carModel: deal.car.model,
+          variant: deal.car.variant,
+          cityName: deal.city.name,
+          bookingAmount: deal.bookingAmount,
+        },
+      };
+    }
+  }
+
   // Create Razorpay Order
   const order = await createRazorpayOrder({
     amountInINR: deal.bookingAmount,
@@ -105,6 +140,7 @@ export async function initiateBooking({
     currency: order.currency,
     keyId: order.keyId,
     isSimulated: order.isSimulated || false,
+    isTestMode: Boolean(order.isSimulated) || isRazorpayTestMode(),
     deal: {
       carModel: deal.car.model,
       variant: deal.car.variant,
@@ -174,8 +210,127 @@ export async function markBookingPaid({
     throw new Error("Payment amount mismatch.");
   }
 
-  // Idempotency: If already in any refund state, return immediately without changing anything
+  // Helper: record an excess/duplicate capture if this providerPaymentId has not been saved yet
+  const recordExcessPaymentIfNew = async (currentDealStatus: string) => {
+    const existingByProviderId = await prisma.payment.findUnique({
+      where: { providerPaymentId: paymentId },
+    });
+    if (existingByProviderId || booking.razorpayPaymentId === paymentId) {
+      return {
+        success: true,
+        bookingId: booking.id,
+        paymentId,
+        dealStatus: currentDealStatus,
+        isUnlocked: currentDealStatus === "UNLOCKED",
+      };
+    }
+
+    const nowCapture = new Date();
+    let recorded = false;
+    try {
+      recorded = await prisma.$transaction(async (tx) => {
+        const alreadyInTx = await tx.payment.findUnique({
+          where: { providerPaymentId: paymentId },
+        });
+        if (alreadyInTx) {
+          return false;
+        }
+
+        await tx.payment.create({
+          data: {
+            bookingId: booking.id,
+            provider: "RAZORPAY",
+            providerOrderId: orderId,
+            providerPaymentId: paymentId,
+            providerSignature: signature || null,
+            amount: booking.amountPaid,
+            status: "CAPTURED",
+            verifiedAt: nowCapture,
+          },
+        });
+
+        const excess = await tx.excessPayment.create({
+          data: {
+            bookingId: booking.id,
+            providerOrderId: orderId,
+            providerPaymentId: paymentId,
+            amount: booking.amountPaid,
+            reason: "Duplicate payment captured on an already-paid booking.",
+            status: "REFUND_ELIGIBLE",
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            actorId: booking.userId,
+            action: "EXCESS_PAYMENT_RECORDED",
+            entityType: "ExcessPayment",
+            entityId: excess.id,
+            metadata: JSON.stringify({
+              bookingId: booking.id,
+              orderId,
+              paymentId,
+              amount: booking.amountPaid,
+              isWebhook,
+            }),
+          },
+        });
+
+        await tx.notification.create({
+          data: {
+            userId: booking.userId,
+            title: "Duplicate Payment Detected — Refund Queued",
+            message: `We received an extra deposit payment of ${formatINR(
+              booking.amountPaid
+            )} for ${booking.deal.car.model} in ${booking.deal.city.name} (Ref: ${paymentId}). Your booking spot is already confirmed, and this extra charge has been queued for a full refund.`,
+          },
+        });
+
+        return true;
+      });
+    } catch (err: any) {
+      // Unique constraint race on providerPaymentId means another simultaneous event just recorded it
+      if (err?.code === "P2002") {
+        recorded = false;
+      } else {
+        throw err;
+      }
+    }
+
+    return {
+      success: true,
+      bookingId: booking.id,
+      paymentId,
+      dealStatus: currentDealStatus,
+      isUnlocked: currentDealStatus === "UNLOCKED",
+      excessPaymentRecorded: recorded,
+      ...(recorded
+        ? {
+            message:
+              "Your booking is already confirmed. This duplicate payment has been recorded and queued for a full refund.",
+          }
+        : {}),
+    };
+  };
+
+  // Idempotency: If already in any refund state
   if (REFUND_STATUSES.includes(booking.paymentStatus)) {
+    const alreadyRecorded =
+      booking.razorpayPaymentId === paymentId ||
+      booking.payments.some((p) => p.providerPaymentId === paymentId);
+    if (!alreadyRecorded) {
+      // A second distinct payment arrived after booking already entered a refund state
+      const excessRes = await recordExcessPaymentIfNew(booking.deal.status);
+      if (isWebhook) {
+        return excessRes;
+      }
+      return {
+        ...excessRes,
+        success: false,
+        message: CLOSED_DEAL_MESSAGE,
+      };
+    }
+
     if (isWebhook) {
       return {
         success: true,
@@ -195,15 +350,21 @@ export async function markBookingPaid({
     };
   }
 
-  // Idempotency: If already paid, return existing success state cleanly
+  // Idempotency / Duplicate-payment handling: If already PAID
   if (booking.paymentStatus === "PAID") {
-    return {
-      success: true,
-      bookingId: booking.id,
-      paymentId,
-      dealStatus: booking.deal.status,
-      isUnlocked: booking.deal.status === "UNLOCKED",
-    };
+    const samePayment =
+      booking.razorpayPaymentId === paymentId ||
+      booking.payments.some((p) => p.providerPaymentId === paymentId);
+    if (samePayment) {
+      return {
+        success: true,
+        bookingId: booking.id,
+        paymentId,
+        dealStatus: booking.deal.status,
+        isUnlocked: booking.deal.status === "UNLOCKED",
+      };
+    }
+    return await recordExcessPaymentIfNew(booking.deal.status);
   }
 
   const now = new Date();
@@ -211,6 +372,7 @@ export async function markBookingPaid({
 
   // Handle payments received for closed/expired deals
   if (isDealClosed) {
+    let closedTransitionCount = 0;
     await prisma.$transaction(async (tx) => {
       const transitioned = await tx.booking.updateMany({
         where: {
@@ -223,6 +385,7 @@ export async function markBookingPaid({
           paidAt: now,
         },
       });
+      closedTransitionCount = transitioned.count;
 
       if (transitioned.count !== 1) {
         return;
@@ -270,6 +433,23 @@ export async function markBookingPaid({
         },
       });
     });
+
+    if (closedTransitionCount !== 1) {
+      const existingPayment = await prisma.payment.findUnique({
+        where: { providerPaymentId: paymentId },
+      });
+      if (!existingPayment) {
+        const excessRes = await recordExcessPaymentIfNew(booking.deal.status);
+        if (isWebhook) {
+          return excessRes;
+        }
+        return {
+          ...excessRes,
+          success: false,
+          message: CLOSED_DEAL_MESSAGE,
+        };
+      }
+    }
 
     if (isWebhook) {
       return {
@@ -368,12 +548,26 @@ export async function markBookingPaid({
       include: { deal: true },
     });
     const latestStatus = latestBooking?.paymentStatus || booking.paymentStatus;
+    const latestDealStatus = latestBooking?.deal.status || booking.deal.status;
+
+    const existingPayment = await prisma.payment.findUnique({
+      where: { providerPaymentId: paymentId },
+    });
+
+    if (!existingPayment && latestBooking?.razorpayPaymentId !== paymentId) {
+      const excessRes = await recordExcessPaymentIfNew(latestDealStatus);
+      if (REFUND_STATUSES.includes(latestStatus) && !isWebhook) {
+        return { ...excessRes, success: false, message: CLOSED_DEAL_MESSAGE };
+      }
+      return excessRes;
+    }
+
     if (REFUND_STATUSES.includes(latestStatus)) {
       return {
         success: isWebhook ? true : false,
         bookingId: booking.id,
         paymentId,
-        dealStatus: latestBooking?.deal.status || booking.deal.status,
+        dealStatus: latestDealStatus,
         isUnlocked: false,
         ...(isWebhook ? {} : { message: CLOSED_DEAL_MESSAGE }),
       };
@@ -382,8 +576,8 @@ export async function markBookingPaid({
       success: true,
       bookingId: booking.id,
       paymentId,
-      dealStatus: latestBooking?.deal.status || booking.deal.status,
-      isUnlocked: (latestBooking?.deal.status || booking.deal.status) === "UNLOCKED",
+      dealStatus: latestDealStatus,
+      isUnlocked: latestDealStatus === "UNLOCKED",
     };
   }
 
@@ -454,10 +648,18 @@ export async function requestBuyerRefund({
     throw new Error("Booking not found or access denied.");
   }
 
-  // Strict check: Only allowed if paymentStatus is REFUND_ELIGIBLE OR booking is PAID on EXPIRED/CANCELLED deal
+  const now = new Date();
+  const inPriceChangeRefundWindow =
+    booking.paymentStatus === "PAID" &&
+    booking.priceChangeRefundUntil !== null &&
+    booking.priceChangeRefundUntil >= now;
+
+  // Strict check: Only allowed if paymentStatus is REFUND_ELIGIBLE, booking is PAID on EXPIRED/CANCELLED deal,
+  // or booking is within the 7-day price-increase refund window
   const isEligible =
     booking.paymentStatus === "REFUND_ELIGIBLE" ||
-    (booking.paymentStatus === "PAID" && (booking.deal.status === "EXPIRED" || booking.deal.status === "CANCELLED"));
+    (booking.paymentStatus === "PAID" && (booking.deal.status === "EXPIRED" || booking.deal.status === "CANCELLED")) ||
+    inPriceChangeRefundWindow;
 
   if (!isEligible) {
     throw new Error("This booking is not currently eligible for refund.");
@@ -509,6 +711,51 @@ export async function requestBuyerRefund({
   return updatedRefund;
 }
 
+async function reconcileOrExecuteRazorpayRefund({
+  paymentId,
+  amountInINR,
+  idempotencyKey,
+  notes,
+  matchKey,
+  matchValue,
+}: {
+  paymentId: string;
+  amountInINR: number;
+  idempotencyKey: string;
+  notes: Record<string, string>;
+  matchKey: string;
+  matchValue: string;
+}): Promise<{ success: boolean; refundId: string; message?: string; reconciled: boolean }> {
+  // First reconcile with Razorpay: list refunds already created for this payment
+  const existingRefunds = await fetchPaymentRefunds(paymentId);
+  const matched = existingRefunds.find(
+    (r) =>
+      r.status !== "failed" &&
+      (r.notes?.[matchKey] === matchValue || r.receipt === idempotencyKey)
+  );
+
+  if (matched) {
+    return {
+      success: true,
+      refundId: matched.id,
+      reconciled: true,
+      message: "Reconciled with existing Razorpay refund.",
+    };
+  }
+
+  const execRes = await executeRazorpayRefund({
+    paymentId,
+    amountInINR,
+    notes,
+    idempotencyKey,
+  });
+
+  return {
+    ...execRes,
+    reconciled: false,
+  };
+}
+
 export async function processAdminRefund({
   adminUserId,
   refundId,
@@ -516,15 +763,22 @@ export async function processAdminRefund({
   adminUserId: string;
   refundId: string;
 }) {
-  // Atomic status transition: updateMany where status is REFUND_ELIGIBLE or REFUND_REQUESTED
-  // This guarantees two concurrent requests cannot both enter the payment gateway
+  const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+
+  // Atomic status transition: allow REFUND_ELIGIBLE, REFUND_REQUESTED, REFUND_FAILED,
+  // or stale REFUND_PROCESSING older than 10 minutes.
+  // Guarantees two concurrent requests cannot both enter the payment gateway.
   const atomicUpdate = await prisma.refund.updateMany({
     where: {
       id: refundId,
-      status: { in: ["REFUND_ELIGIBLE", "REFUND_REQUESTED"] },
+      OR: [
+        { status: { in: ["REFUND_ELIGIBLE", "REFUND_REQUESTED", "REFUND_FAILED"] } },
+        { status: "REFUND_PROCESSING", updatedAt: { lt: tenMinutesAgo } },
+      ],
     },
     data: {
       status: "REFUND_PROCESSING",
+      updatedAt: new Date(),
     },
   });
 
@@ -563,16 +817,18 @@ export async function processAdminRefund({
     throw new Error("No verified captured payment found for this booking.");
   }
 
-  // Call Razorpay refund with idempotency key
+  // Reconcile with Razorpay first; only execute a new refund if none exists
   const idempotencyKey = `rfnd_${refund.id}`;
-  const refundResponse = await executeRazorpayRefund({
+  const refundResponse = await reconcileOrExecuteRazorpayRefund({
     paymentId,
     amountInINR: refund.amount,
+    idempotencyKey,
     notes: {
       refundId: refund.id,
       bookingId: refund.bookingId,
     },
-    idempotencyKey,
+    matchKey: "refundId",
+    matchValue: refund.id,
   });
 
   if (!refundResponse.success) {
@@ -602,7 +858,7 @@ export async function processAdminRefund({
     await tx.auditLog.create({
       data: {
         actorId: adminUserId,
-        action: "REFUND_PROCESSED",
+        action: refundResponse.reconciled ? "REFUND_RECONCILED" : "REFUND_PROCESSED",
         entityType: "Refund",
         entityId: refund.id,
         metadata: JSON.stringify({
@@ -610,6 +866,7 @@ export async function processAdminRefund({
           amount: refund.amount,
           paymentId,
           idempotencyKey,
+          reconciled: refundResponse.reconciled,
         }),
       },
     });
@@ -626,5 +883,111 @@ export async function processAdminRefund({
   return {
     success: true,
     refundId: refundResponse.refundId,
+    reconciled: refundResponse.reconciled,
+  };
+}
+
+export async function processAdminExcessRefund({
+  adminUserId,
+  excessPaymentId,
+}: {
+  adminUserId: string;
+  excessPaymentId: string;
+}) {
+  const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+
+  const atomicUpdate = await prisma.excessPayment.updateMany({
+    where: {
+      id: excessPaymentId,
+      OR: [
+        { status: { in: ["REFUND_ELIGIBLE", "REFUND_FAILED"] } },
+        { status: "REFUND_PROCESSING", updatedAt: { lt: tenMinutesAgo } },
+      ],
+    },
+    data: {
+      status: "REFUND_PROCESSING",
+      updatedAt: new Date(),
+    },
+  });
+
+  if (atomicUpdate.count === 0) {
+    throw new Error("Excess payment refund is not eligible or is already being processed/completed.");
+  }
+
+  const excess = await prisma.excessPayment.findUnique({
+    where: { id: excessPaymentId },
+    include: {
+      booking: {
+        include: {
+          deal: { include: { car: true } },
+        },
+      },
+    },
+  });
+
+  if (!excess) {
+    throw new Error("Excess payment record not found.");
+  }
+
+  const idempotencyKey = `excess_rfnd_${excess.id}`;
+  const refundResponse = await reconcileOrExecuteRazorpayRefund({
+    paymentId: excess.providerPaymentId,
+    amountInINR: excess.amount,
+    idempotencyKey,
+    notes: {
+      excessPaymentId: excess.id,
+      bookingId: excess.bookingId,
+    },
+    matchKey: "excessPaymentId",
+    matchValue: excess.id,
+  });
+
+  if (!refundResponse.success) {
+    await prisma.excessPayment.update({
+      where: { id: excessPaymentId },
+      data: { status: "REFUND_FAILED" },
+    });
+    throw new Error(refundResponse.message || "Gateway excess refund processing failed.");
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.excessPayment.update({
+      where: { id: excessPaymentId },
+      data: {
+        status: "REFUNDED",
+        providerRefundId: refundResponse.refundId,
+        processedAt: new Date(),
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        actorId: adminUserId,
+        action: refundResponse.reconciled ? "EXCESS_REFUND_RECONCILED" : "EXCESS_REFUND_PROCESSED",
+        entityType: "ExcessPayment",
+        entityId: excess.id,
+        metadata: JSON.stringify({
+          refundId: refundResponse.refundId,
+          amount: excess.amount,
+          paymentId: excess.providerPaymentId,
+          idempotencyKey,
+          reconciled: refundResponse.reconciled,
+        }),
+      },
+    });
+
+    await tx.notification.create({
+      data: {
+        userId: excess.booking.userId,
+        title: "Duplicate Payment Refunded 💸",
+        message: `Your duplicate payment of ${formatINR(excess.amount)} for ${excess.booking.deal.car.model} has been refunded to your original payment method. Ref: ${refundResponse.refundId}`,
+      },
+    });
+  });
+
+  return {
+    success: true,
+    refundId: refundResponse.refundId,
+    reconciled: refundResponse.reconciled,
   };
 }

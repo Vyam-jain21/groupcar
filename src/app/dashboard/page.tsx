@@ -214,12 +214,33 @@ export default function BuyerDashboardPage() {
               const deal = booking.deal;
               const isDealUnlocked = deal.status === "UNLOCKED";
               const isDealExpired = deal.status === "EXPIRED" || deal.status === "CANCELLED";
-              const isRefundEligible =
-                booking.paymentStatus === "REFUND_ELIGIBLE" || (isDealExpired && booking.paymentStatus === "PAID");
-              const isRefundRequested =
-                booking.paymentStatus === "REFUND_REQUESTED" || booking.refund?.status === "REFUND_REQUESTED";
               const isRefunded =
                 booking.paymentStatus === "REFUNDED" || booking.refund?.status === "REFUNDED";
+              const isRefundFailed = !isRefunded && booking.refund?.status === "REFUND_FAILED";
+              const isRefundProcessing =
+                !isRefunded &&
+                !isRefundFailed &&
+                (booking.paymentStatus === "REFUND_PROCESSING" || booking.refund?.status === "REFUND_PROCESSING");
+              const isRefundRequested =
+                !isRefunded &&
+                !isRefundFailed &&
+                !isRefundProcessing &&
+                (booking.paymentStatus === "REFUND_REQUESTED" || booking.refund?.status === "REFUND_REQUESTED");
+              const inPriceChangeWindow =
+                booking.paymentStatus === "PAID" &&
+                Boolean(booking.priceChangeRefundUntil) &&
+                new Date(booking.priceChangeRefundUntil) >= new Date();
+              const isRefundEligible =
+                booking.paymentStatus === "REFUND_ELIGIBLE" ||
+                (isDealExpired && booking.paymentStatus === "PAID") ||
+                inPriceChangeWindow;
+              const showRefundArea =
+                isDealExpired ||
+                isRefundEligible ||
+                isRefundRequested ||
+                isRefundProcessing ||
+                isRefundFailed ||
+                isRefunded;
 
               return (
                 <div
@@ -339,25 +360,43 @@ export default function BuyerDashboardPage() {
                   )}
 
                   {/* Refund Workflow Area */}
-                  {isDealExpired && (
+                  {showRefundArea && (
                     <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-xs space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="font-extrabold text-amber-900 flex items-center gap-1.5">
                           <AlertCircle className="w-4 h-4 text-amber-700" />
-                          <span>100% Refund Available</span>
+                          <span>
+                            {inPriceChangeWindow ? "Price Increase Refund Option" : "100% Refund Available"}
+                          </span>
                         </div>
                         <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-amber-200/80 text-amber-900">
                           {isRefunded
                             ? "REFUNDED"
-                            : isRefundRequested
+                            : isRefundFailed
+                            ? "RETRYING"
+                            : isRefundRequested || isRefundProcessing
                             ? "PROCESSING"
                             : "REFUND ELIGIBLE"}
                         </span>
                       </div>
 
-                      <p className="text-amber-800 leading-relaxed">
-                        This campaign ended without reaching the required buyer count. In accordance with GroupCar's buyer safety guarantee, your deposit of {formatINR(booking.amountPaid)} is eligible for a full refund without any cancellation deductions.
-                      </p>
+                      {inPriceChangeWindow ? (
+                        <p className="text-amber-900 font-semibold leading-relaxed">
+                          The price changed. You can request a full refund until{" "}
+                          {new Date(booking.priceChangeRefundUntil).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                          .
+                        </p>
+                      ) : (
+                        <p className="text-amber-800 leading-relaxed">
+                          {isDealExpired
+                            ? `This campaign ended without reaching the required buyer count. In accordance with GroupCar's buyer safety guarantee, your deposit of ${formatINR(booking.amountPaid)} is eligible for a full refund without any cancellation deductions.`
+                            : `Your booking deposit of ${formatINR(booking.amountPaid)} is eligible for a full refund without any cancellation deductions.`}
+                        </p>
+                      )}
 
                       {isRefunded ? (
                         <div className="p-2.5 rounded-xl bg-white border border-emerald-200 text-emerald-800 font-bold flex items-center gap-2">
@@ -367,7 +406,11 @@ export default function BuyerDashboardPage() {
                             <span className="font-mono">{booking.refund?.providerRefundId || "PROCESSED"}</span>
                           </span>
                         </div>
-                      ) : isRefundRequested ? (
+                      ) : isRefundFailed ? (
+                        <div className="p-2.5 rounded-xl bg-white border border-rose-300 text-rose-800 font-semibold">
+                          Refund failed, we are retrying
+                        </div>
+                      ) : isRefundRequested || isRefundProcessing ? (
                         <div className="p-2.5 rounded-xl bg-white border border-amber-300 text-amber-800 font-medium">
                           Your refund request has been received and is being processed by GroupCar operations.
                         </div>
@@ -408,6 +451,28 @@ export default function BuyerDashboardPage() {
                           )}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Duplicate / Excess Payment Refund Status */}
+                  {Array.isArray(booking.excessPayments) && booking.excessPayments.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-blue-50/70 border border-blue-200 text-xs space-y-1.5">
+                      <div className="font-bold text-navy-900">Duplicate Payment Refund Status</div>
+                      {booking.excessPayments.map((ep: any) => (
+                        <div key={ep.id} className="flex items-center justify-between text-gray-700">
+                          <span>
+                            Extra charge ({formatINR(ep.amount)}) • Ref:{" "}
+                            <span className="font-mono">{ep.providerPaymentId}</span>
+                          </span>
+                          <span className="font-bold">
+                            {ep.status === "REFUNDED"
+                              ? `Refunded (${ep.providerRefundId || "Done"})`
+                              : ep.status === "REFUND_FAILED"
+                              ? "Refund failed, we are retrying"
+                              : "Queued for refund"}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

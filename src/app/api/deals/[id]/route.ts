@@ -4,6 +4,7 @@ import { getSession } from "@/lib/auth";
 import { calculatePriceBreakdown } from "@/lib/currency";
 import { refreshDealStatus } from "@/server/services/dealService";
 import { mapPublicDeal } from "@/lib/publicDeal";
+import { isRazorpayTestMode } from "@/lib/razorpay";
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
   try {
@@ -88,11 +89,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     }
 
     const priceBreakdown = calculatePriceBreakdown(deal.normalPrice, deal.groupPrice, deal.bookingAmount);
+    const isTestMode = isRazorpayTestMode();
 
     return NextResponse.json({
       success: true,
+      isTestMode,
       deal: {
         ...publicDeal,
+        isTestMode,
         specifications: parsedSpecs,
         gallery: parsedGallery,
         priceBreakdown,

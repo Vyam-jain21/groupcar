@@ -28,7 +28,10 @@ export async function GET(req: Request) {
     }
 
     if (brand && brand !== "all") {
-      where.car = { ...where.car, brandId: brand };
+      where.car = {
+        ...where.car,
+        OR: [{ brandId: brand }, { brand: { name: brand } }],
+      };
     }
 
     if (fuelType && fuelType !== "all") {

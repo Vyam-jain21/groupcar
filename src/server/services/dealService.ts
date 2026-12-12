@@ -210,3 +210,143 @@ export async function refreshAllOpenDeals() {
     await refreshDealStatus(deal.id);
   }
 }
+
+/**
+ * Approve or reject a dealer quotation.
+ * On price increase, opens a 7-day refund window on affected PAID bookings and notifies admin if deal is UNLOCKED.
+ */
+export async function reviewDealerQuotation({
+  adminUserId,
+  quotationId,
+  action,
+}: {
+  adminUserId: string;
+  quotationId: string;
+  action: "APPROVE" | "REJECT";
+}) {
+  const quotation = await prisma.dealerQuotation.findUnique({
+    where: { id: quotationId },
+    include: {
+      deal: {
+        include: {
+          car: true,
+          bookings: {
+            where: { paymentStatus: "PAID" },
+          },
+        },
+      },
+      dealer: true,
+    },
+  });
+
+  if (!quotation) {
+    throw new Error("Quotation not found");
+  }
+
+  if (quotation.status !== "PENDING") {
+    throw new Error(
+      `Cannot modify a quotation with status '${quotation.status}'. Only PENDING quotations can be approved or rejected.`
+    );
+  }
+
+  return await prisma.$transaction(async (tx) => {
+    const q = await tx.dealerQuotation.update({
+      where: { id: quotationId },
+      data: {
+        status: action === "APPROVE" ? "APPROVED" : "REJECTED",
+      },
+    });
+
+    if (action === "APPROVE") {
+      const oldGroupPrice = quotation.deal.groupPrice;
+      const newGroupPrice = quotation.proposedPrice;
+      const priceIncreased = newGroupPrice > oldGroupPrice;
+      const priceDecreased = newGroupPrice < oldGroupPrice;
+      const paidBookings = quotation.deal.bookings;
+
+      await tx.deal.update({
+        where: { id: quotation.dealId },
+        data: {
+          adminApprovedPrice: quotation.proposedPrice,
+          groupPrice: quotation.proposedPrice,
+        },
+      });
+
+      if (priceIncreased && paidBookings.length > 0) {
+        const priceChangeRefundUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        const formattedDeadline = priceChangeRefundUntil.toLocaleDateString("en-IN", {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        });
+
+        await tx.booking.updateMany({
+          where: {
+            dealId: quotation.dealId,
+            paymentStatus: "PAID",
+          },
+          data: {
+            priceChangeRefundUntil,
+          },
+        });
+
+        for (const booking of paidBookings) {
+          await tx.notification.create({
+            data: {
+              userId: booking.userId,
+              title: `Group Price Updated: ${quotation.deal.car.model}`,
+              message: `The group price for ${quotation.deal.car.model} has increased from ${formatINR(
+                oldGroupPrice
+              )} to ${formatINR(
+                newGroupPrice
+              )}. You can request a full refund until ${formattedDeadline} from your dashboard.`,
+            },
+          });
+        }
+
+        if (quotation.deal.status === "UNLOCKED") {
+          await tx.notification.create({
+            data: {
+              userId: adminUserId,
+              title: `Price Increased on Unlocked Deal: ${quotation.deal.car.model}`,
+              message: `Group price on unlocked deal #${quotation.dealId.substring(
+                0,
+                8
+              )} increased from ${formatINR(oldGroupPrice)} to ${formatINR(
+                newGroupPrice
+              )}. The deal remains UNLOCKED, and ${paidBookings.length} paid buyer(s) can request a refund until ${formattedDeadline}.`,
+            },
+          });
+        }
+      } else if (priceDecreased && paidBookings.length > 0) {
+        for (const booking of paidBookings) {
+          await tx.notification.create({
+            data: {
+              userId: booking.userId,
+              title: `Great News! Group Price Lowered: ${quotation.deal.car.model}`,
+              message: `The group price for ${quotation.deal.car.model} has dropped from ${formatINR(
+                oldGroupPrice
+              )} to ${formatINR(newGroupPrice)}! Your booking remains confirmed at the new lower price.`,
+            },
+          });
+        }
+      }
+    }
+
+    await tx.auditLog.create({
+      data: {
+        actorId: adminUserId,
+        action: action === "APPROVE" ? "QUOTATION_APPROVED" : "QUOTATION_REJECTED",
+        entityType: "DealerQuotation",
+        entityId: quotation.id,
+        metadata: JSON.stringify({
+          dealId: quotation.dealId,
+          proposedPrice: quotation.proposedPrice,
+          dealer: quotation.dealer.showroomName,
+        }),
+      },
+    });
+
+    return q;
+  });
+}

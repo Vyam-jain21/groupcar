@@ -47,6 +47,7 @@ export default function AdminDashboardPage() {
   const [deals, setDeals] = useState<any[]>([]);
   const [dealers, setDealers] = useState<any[]>([]);
   const [refunds, setRefunds] = useState<any[]>([]);
+  const [excessPayments, setExcessPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Create Deal Modal
@@ -85,7 +86,10 @@ export default function AdminDashboardPage() {
       if (analyticsData.success) setAnalytics(analyticsData);
       if (dealsData.success) setDeals(dealsData.deals);
       if (dealersData.success) setDealers(dealersData.dealers);
-      if (refundsData.success) setRefunds(refundsData.refunds);
+      if (refundsData.success) {
+        setRefunds(refundsData.refunds || []);
+        setExcessPayments(refundsData.excessPayments || []);
+      }
       if (citiesData.success) setCitiesList(citiesData.cities);
 
       if (carsData.success && carsData.brands) {
@@ -150,7 +154,7 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // Handle Process Refund
+  // Handle Process Refund (standard or excess payment)
   const handleProcessRefund = async (refundId: string) => {
     try {
       const res = await fetch("/api/admin/refunds", {
@@ -162,11 +166,37 @@ export default function AdminDashboardPage() {
       if (res.ok && data.success) {
         setFeedback({
           type: "success",
-          text: `Refund executed successfully via gateway! Ref: ${data.refundId}`,
+          text: data.reconciled
+            ? `Refund reconciled with existing gateway refund! Ref: ${data.refundId}`
+            : `Refund executed successfully via gateway! Ref: ${data.refundId}`,
         });
         fetchAdminData();
       } else {
         setFeedback({ type: "error", text: data.message || "Failed to process refund." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message });
+    }
+  };
+
+  const handleProcessExcessRefund = async (excessPaymentId: string) => {
+    try {
+      const res = await fetch("/api/admin/refunds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ excessPaymentId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setFeedback({
+          type: "success",
+          text: data.reconciled
+            ? `Duplicate payment refund reconciled! Ref: ${data.refundId}`
+            : `Duplicate payment refund executed! Ref: ${data.refundId}`,
+        });
+        fetchAdminData();
+      } else {
+        setFeedback({ type: "error", text: data.message || "Failed to process excess refund." });
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message });
@@ -272,7 +302,7 @@ export default function AdminDashboardPage() {
           { key: "DEALS", label: `Deals (${deals.length})` },
           { key: "DEALERS", label: `Dealers (${dealers.length})` },
           { key: "QUOTATIONS", label: "Quotation Approvals" },
-          { key: "REFUNDS", label: `Refunds (${refunds.length})` },
+          { key: "REFUNDS", label: `Refunds (${refunds.length + excessPayments.length})` },
           { key: "AUDIT", label: "Audit Trails" },
         ].map((tab) => (
           <button
@@ -615,6 +645,11 @@ export default function AdminDashboardPage() {
               <tbody className="divide-y divide-gray-100">
                 {refunds.map((r) => {
                   const isRefunded = r.status === "REFUNDED";
+                  const isFailed = r.status === "REFUND_FAILED";
+                  const isProcessing = r.status === "REFUND_PROCESSING";
+                  const isStaleProcessing =
+                    isProcessing && r.updatedAt && Date.now() - new Date(r.updatedAt).getTime() > 10 * 60 * 1000;
+                  const canProcess = !isRefunded && (!isProcessing || isStaleProcessing);
 
                   return (
                     <tr key={r.id} className="hover:bg-gray-50">
@@ -634,6 +669,8 @@ export default function AdminDashboardPage() {
                           className={`px-2 py-0.5 rounded font-extrabold text-[10px] ${
                             isRefunded
                               ? "bg-emerald-100 text-emerald-800"
+                              : isFailed
+                              ? "bg-rose-100 text-rose-800"
                               : "bg-amber-100 text-amber-800"
                           }`}
                         >
@@ -641,13 +678,20 @@ export default function AdminDashboardPage() {
                         </span>
                       </td>
                       <td className="py-3.5 px-6 text-right">
-                        {!isRefunded && (
+                        {canProcess && (
                           <button
                             onClick={() => handleProcessRefund(r.id)}
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-xs transition"
+                            className={`px-3 py-1.5 text-white rounded-xl font-bold shadow-xs transition ${
+                              isFailed || isStaleProcessing
+                                ? "bg-rose-600 hover:bg-rose-700"
+                                : "bg-emerald-600 hover:bg-emerald-700"
+                            }`}
                           >
-                            Process Refund
+                            {isFailed || isStaleProcessing ? "Retry Refund" : "Process Refund"}
                           </button>
+                        )}
+                        {isProcessing && !isStaleProcessing && (
+                          <span className="text-[11px] font-semibold text-amber-700">Processing...</span>
                         )}
                         {isRefunded && (
                           <span className="text-[11px] font-mono text-gray-400">
@@ -660,6 +704,95 @@ export default function AdminDashboardPage() {
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Duplicate / Excess Payment Refunds */}
+          <div className="border-t border-gray-200 pt-4">
+            <div className="px-6 pb-2">
+              <h3 className="text-sm font-extrabold text-navy-900">
+                Duplicate / Excess Payment Refunds ({excessPayments.length})
+              </h3>
+              <p className="text-xs text-gray-500">
+                Extra payments captured on already-paid bookings that must be refunded to buyers
+              </p>
+            </div>
+            {excessPayments.length === 0 ? (
+              <div className="px-6 pb-6 text-xs text-gray-400">No duplicate/excess payments recorded.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 uppercase text-gray-400 font-bold text-[10px]">
+                    <tr>
+                      <th className="py-3 px-6">Buyer</th>
+                      <th className="py-3 px-4">Deal</th>
+                      <th className="py-3 px-4">Payment ID</th>
+                      <th className="py-3 px-4">Amount</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-6 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {excessPayments.map((ep) => {
+                      const isRefunded = ep.status === "REFUNDED";
+                      const isFailed = ep.status === "REFUND_FAILED";
+                      const isProcessing = ep.status === "REFUND_PROCESSING";
+                      const isStaleProcessing =
+                        isProcessing && ep.updatedAt && Date.now() - new Date(ep.updatedAt).getTime() > 10 * 60 * 1000;
+                      const canProcess = !isRefunded && (!isProcessing || isStaleProcessing);
+
+                      return (
+                        <tr key={ep.id} className="hover:bg-gray-50">
+                          <td className="py-3.5 px-6 font-bold text-gray-900">
+                            {ep.booking?.user?.name}
+                            <div className="text-[10px] text-gray-400 font-normal">
+                              +91 {ep.booking?.user?.phone}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 font-medium">
+                            {ep.booking?.deal?.car?.model} ({ep.booking?.deal?.city?.name})
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-[11px] text-gray-600">{ep.providerPaymentId}</td>
+                          <td className="py-3.5 px-4 font-extrabold text-navy-900">{formatINR(ep.amount)}</td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded font-extrabold text-[10px] ${
+                                isRefunded
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : isFailed
+                                  ? "bg-rose-100 text-rose-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {ep.status}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-6 text-right">
+                            {canProcess && (
+                              <button
+                                onClick={() => handleProcessExcessRefund(ep.id)}
+                                className={`px-3 py-1.5 text-white rounded-xl font-bold shadow-xs transition ${
+                                  isFailed || isStaleProcessing
+                                    ? "bg-rose-600 hover:bg-rose-700"
+                                    : "bg-emerald-600 hover:bg-emerald-700"
+                                }`}
+                              >
+                                {isFailed || isStaleProcessing ? "Retry Refund" : "Process Refund"}
+                              </button>
+                            )}
+                            {isProcessing && !isStaleProcessing && (
+                              <span className="text-[11px] font-semibold text-amber-700">Processing...</span>
+                            )}
+                            {isRefunded && (
+                              <span className="text-[11px] font-mono text-gray-400">{ep.providerRefundId}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

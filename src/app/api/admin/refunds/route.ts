@@ -2,11 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { processAdminRefund } from "@/server/services/bookingService";
+import { processAdminRefund, processAdminExcessRefund } from "@/server/services/bookingService";
 
-const adminRefundSchema = z.object({
-  refundId: z.string().min(1, "Refund ID is required"),
-});
+const adminRefundSchema = z
+  .object({
+    refundId: z.string().min(1).optional(),
+    excessPaymentId: z.string().min(1).optional(),
+  })
+  .refine((data) => Boolean(data.refundId || data.excessPaymentId), {
+    message: "Refund ID or Excess Payment ID is required",
+  });
 
 export async function GET() {
   try {
@@ -15,25 +20,43 @@ export async function GET() {
       return NextResponse.json({ success: false, message: "Forbidden: Admin access required." }, { status: 403 });
     }
 
-    const refunds = await prisma.refund.findMany({
-      include: {
-        booking: {
-          include: {
-            user: { select: { id: true, name: true, phone: true } },
-            deal: {
-              include: {
-                car: true,
-                city: true,
+    const [refunds, excessPayments] = await Promise.all([
+      prisma.refund.findMany({
+        include: {
+          booking: {
+            include: {
+              user: { select: { id: true, name: true, phone: true } },
+              deal: {
+                include: {
+                  car: true,
+                  city: true,
+                },
               },
+              payments: true,
             },
-            payments: true,
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.excessPayment.findMany({
+        include: {
+          booking: {
+            include: {
+              user: { select: { id: true, name: true, phone: true } },
+              deal: {
+                include: {
+                  car: true,
+                  city: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
 
-    return NextResponse.json({ success: true, refunds });
+    return NextResponse.json({ success: true, refunds, excessPayments });
   } catch (error: any) {
     return NextResponse.json({ success: false, message: error.message }, { status: 500 });
   }
@@ -55,12 +78,17 @@ export async function POST(req: Request) {
       );
     }
 
-    const { refundId } = parsed.data;
+    const { refundId, excessPaymentId } = parsed.data;
 
-    const result = await processAdminRefund({
-      adminUserId: session.id,
-      refundId,
-    });
+    const result = excessPaymentId
+      ? await processAdminExcessRefund({
+          adminUserId: session.id,
+          excessPaymentId,
+        })
+      : await processAdminRefund({
+          adminUserId: session.id,
+          refundId: refundId!,
+        });
 
     return NextResponse.json(result);
   } catch (error: any) {

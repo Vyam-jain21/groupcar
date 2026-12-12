@@ -28,6 +28,7 @@ interface JoinDealModalProps {
     targetBuyers: number;
     joinedCount: number;
     status: string;
+    isTestMode?: boolean;
     car: {
       model: string;
       variant: string;
@@ -49,11 +50,14 @@ export function JoinDealModal({ isOpen, onClose, deal, onSuccess }: JoinDealModa
   const [loading, setLoading] = useState(false);
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverTestMode, setServerTestMode] = useState<boolean | null>(null);
   const [successData, setSuccessData] = useState<{
     bookingId: string;
     paymentId: string;
     isUnlocked: boolean;
   } | null>(null);
+
+  const isTestMode = serverTestMode ?? Boolean(deal.isTestMode);
 
   if (!isOpen) return null;
 
@@ -83,6 +87,10 @@ export function JoinDealModal({ isOpen, onClose, deal, onSuccess }: JoinDealModa
 
       if (!res.ok || !data.success) {
         throw new Error(data.message || "Could not initialize booking.");
+      }
+
+      if (typeof data.isTestMode === "boolean") {
+        setServerTestMode(data.isTestMode);
       }
 
       // Check if Razorpay credentials are real and window.Razorpay is available
@@ -337,10 +345,16 @@ export function JoinDealModal({ isOpen, onClose, deal, onSuccess }: JoinDealModa
               </div>
             )}
 
-            {/* Development Mode Notice */}
-            <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200/70 text-[11px] text-amber-800">
-              <span className="font-bold">Test Sandbox:</span> Payments run in Razorpay Test / Dev mode. No real money will be charged.
-            </div>
+            {/* Payment Mode Notice */}
+            {isTestMode ? (
+              <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200/70 text-[11px] text-amber-800">
+                <span className="font-bold">Test Sandbox:</span> Payments run in Razorpay Test / Dev mode. No real money will be charged.
+              </div>
+            ) : (
+              <div className="p-2.5 rounded-lg bg-emerald-50/80 border border-emerald-200/70 text-[11px] text-emerald-900">
+                <span className="font-bold">Live Payment:</span> Your deposit of {formatINR(deal.bookingAmount)} will be charged now and is 100% refundable if the deal does not reach its target.
+              </div>
+            )}
 
             {/* Buyer Consent Checkbox */}
             <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200">

@@ -129,12 +129,14 @@ model Booking {
   paymentStatus      String    @default("PENDING") // PENDING, PAID, FAILED, REFUND_ELIGIBLE, REFUND_REQUESTED, REFUND_PROCESSING, REFUNDED
   razorpayOrderId    String?
   razorpayPaymentId  String?
-  paidAt             DateTime?
-  consentAt          DateTime? // Timestamp when buyer consented to sharing details with dealership upon unlock
-  orders             BookingOrder[]
-  payments           Payment[]
-  refund             Refund?
-  createdAt          DateTime  @default(now())
+  paidAt                  DateTime?
+  consentAt               DateTime? // Timestamp when buyer consented to sharing details with dealership upon unlock
+  priceChangeRefundUntil  DateTime? // Deadline until which buyer can request a refund after a group price increase
+  orders                  BookingOrder[]
+  payments                Payment[]
+  refund                  Refund?
+  excessPayments          ExcessPayment[]
+  createdAt               DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
   // Rule 1: One booking per buyer per deal enforced at the database level!
@@ -172,6 +174,24 @@ model Refund {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  @@index([status])
+}
+
+model ExcessPayment {
+  id                String    @id @default(cuid())
+  bookingId         String
+  booking           Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  providerOrderId   String
+  providerPaymentId String    @unique
+  amount            Int       // in INR Rupees
+  reason            String
+  providerRefundId  String?
+  status            String    @default("REFUND_ELIGIBLE") // REFUND_ELIGIBLE, REFUND_PROCESSING, REFUNDED, REFUND_FAILED
+  processedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([bookingId])
   @@index([status])
 }
 

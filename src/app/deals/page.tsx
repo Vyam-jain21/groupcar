@@ -19,6 +19,7 @@ function DealsContent() {
   const { cities } = useCity();
 
   const [deals, setDeals] = useState<any[]>([]);
+  const [brandsList, setBrandsList] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters state
@@ -31,6 +32,26 @@ function DealsContent() {
   const [budgetRange, setBudgetRange] = useState(searchParams.get("budget") || "all");
 
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+
+  useEffect(() => {
+    async function loadBrands() {
+      try {
+        const res = await fetch("/api/brands");
+        const data = await res.json();
+        if (data.success && Array.isArray(data.brands)) {
+          setBrandsList(data.brands);
+          setBrand((prev) => {
+            if (prev === "all") return prev;
+            const byName = data.brands.find((b: { id: string; name: string }) => b.name === prev);
+            return byName ? byName.id : prev;
+          });
+        }
+      } catch (err) {
+        console.error("Error fetching brands:", err);
+      }
+    }
+    loadBrands();
+  }, []);
 
   useEffect(() => {
     async function fetchFilteredDeals() {
@@ -179,11 +200,11 @@ function DealsContent() {
               className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
             >
               <option value="all">All Brands</option>
-              <option value="Tata">Tata</option>
-              <option value="Hyundai">Hyundai</option>
-              <option value="Maruti Suzuki">Maruti Suzuki</option>
-              <option value="Mahindra">Mahindra</option>
-              <option value="Kia">Kia</option>
+              {brandsList.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
             </select>
           </div>
 

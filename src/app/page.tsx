@@ -31,6 +31,7 @@ export default function HomePage() {
 
   const [featuredDeals, setFeaturedDeals] = useState<any[]>([]);
   const [unlockedDeals, setUnlockedDeals] = useState<any[]>([]);
+  const [brandsList, setBrandsList] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
 
   // Sync search widget with selectedCity if available
@@ -58,6 +59,14 @@ export default function HomePage() {
       }
     }
     loadDeals();
+    fetch("/api/brands")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.brands)) {
+          setBrandsList(data.brands);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -241,11 +250,21 @@ export default function HomePage() {
                   className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
                 >
                   <option value="all">All Brands</option>
-                  <option value="Tata">Tata Motors</option>
-                  <option value="Hyundai">Hyundai</option>
-                  <option value="Maruti Suzuki">Maruti Suzuki</option>
-                  <option value="Mahindra">Mahindra</option>
-                  <option value="Kia">Kia Motors</option>
+                  {brandsList.length > 0 ? (
+                    brandsList.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))
+                  ) : (
+                    <>
+                      <option value="Tata">Tata Motors</option>
+                      <option value="Hyundai">Hyundai</option>
+                      <option value="Maruti Suzuki">Maruti Suzuki</option>
+                      <option value="Mahindra">Mahindra</option>
+                      <option value="Kia">Kia Motors</option>
+                    </>
+                  )}
                 </select>
               </div>
 

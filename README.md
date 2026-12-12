@@ -168,6 +168,8 @@ In production (`NODE_ENV=production`), the application validates startup secrets
 - `RAZORPAY_KEY_ID`: Live Razorpay Key ID (e.g., `rzp_live_...`).
 - `RAZORPAY_KEY_SECRET`: Live Razorpay Key Secret.
 - `RAZORPAY_WEBHOOK_SECRET`: Webhook signing secret matching the Razorpay dashboard configuration.
+- `SMS_PROVIDER`: Set to `"msg91"` in production for real SMS OTP delivery.
+- `MSG91_AUTH_KEY` & `MSG91_TEMPLATE_ID`: Required when `SMS_PROVIDER="msg91"`. **India DLT Note:** Sending OTP SMS in India requires an approved SMS provider account (such as MSG91) and TRAI **DLT (Distributed Ledger Technology) entity & template registration** before OTPs will be delivered to users.
 - Never commit a real `.env` file to version control (`.gitignore` excludes `.env` and `.env*` while keeping `.env.example`).
 
 ### 2. Switch Prisma Datasource to PostgreSQL
